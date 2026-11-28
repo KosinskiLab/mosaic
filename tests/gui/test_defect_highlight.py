@@ -87,3 +87,14 @@ def test_camera_backs_off_from_a_hole_in_the_middle_of_a_sheet():
     camera = renderer.GetActiveCamera()
     offset = np.subtract(camera.GetPosition(), camera.GetFocalPoint())
     assert np.linalg.norm(offset) > 1
+
+
+def test_base_colour_draws_the_area_opaque_under_the_glow():
+    renderer = vtk.vtkRenderer()
+    vs, fs, defect = _holed_sphere()
+    DefectHighlight(renderer).show(vs, fs, defect, base_color=(0.5, 0.5, 0.5))
+    opacities = sorted(
+        renderer.GetActors().GetItemAsObject(i).GetProperty().GetOpacity()
+        for i in range(renderer.GetActors().GetNumberOfItems())
+    )
+    assert opacities[-1] == 1.0 and opacities[0] < 1.0

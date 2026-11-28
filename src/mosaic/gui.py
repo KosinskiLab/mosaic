@@ -1113,6 +1113,7 @@ class App(QMainWindow):
             lambda uuid: next(
                 (g for p in panes if (g := p.container.get(uuid)) is not None), None
             ),
+            scene=lambda: [g for p in panes for g in p.container.data],
         )
         self.defect_card.attach_to_viewport(self.vtk_widget)
         refresh = connect_defect_card(self.defect_card, panes, self.cdata.viewport)

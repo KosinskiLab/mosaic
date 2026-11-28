@@ -322,3 +322,24 @@ def test_failing_fix_reports_could_not_fix(
     _fix(card, inline_tasks)
     assert card.status == "Could not fix"
     assert card._fix.isEnabled() and card._next.isEnabled()
+
+
+def test_card_fades_the_scene_and_restores_it(qapp, shown_kinds):
+    geometry = _geometry(*_holed())
+    other = _geometry(*_icosphere())
+    other.set_appearance(opacity=0.7)
+    by_uuid = {g.uuid: g for g in (geometry, other)}
+    card = DefectCard(
+        None,
+        DefectHighlight(vtk.vtkRenderer()),
+        lambda: None,
+        by_uuid.get,
+        scene=lambda: list(by_uuid.values()),
+    )
+    card.open(geometry)
+    assert geometry.actor.GetProperty().GetOpacity() < 0.5
+    assert other.actor.GetProperty().GetOpacity() < 0.5
+    other.set_appearance(opacity=0.6)
+    card.close_card()
+    assert geometry.actor.GetProperty().GetOpacity() == 1.0
+    assert other.actor.GetProperty().GetOpacity() == 0.6

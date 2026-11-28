@@ -26,7 +26,7 @@ from .container_list import shown_defects
 from .viewport_hud import HUD_STYLE, ViewportHUD
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from ..geometry import Geometry
     from ..interactor import DataContainerInteractor
@@ -49,6 +49,11 @@ class DefectCard(ViewportHUD):
         Redraws the scene and resyncs the object lists.
     resolve : callable
         Returns the geometry currently holding a uuid, or None.
+    scene : callable, optional
+        Returns the geometries to fade while the card is open.
+    fade : float, optional
+        Opacity of the faded scene, by default 0.2. The area around the shown
+        defect stays opaque.
     """
 
     closed = Signal()
@@ -60,11 +65,16 @@ class DefectCard(ViewportHUD):
         highlight: "DefectHighlight",
         render: Callable[[], object],
         resolve: Callable[[str], "Geometry | None"],
+        scene: Callable[[], "Iterable[Geometry]"] = tuple,
+        fade: float = 0.2,
     ):
         super().__init__(parent)
         self.highlight = highlight
         self._render = render
         self._resolve = resolve
+        self._scene = scene
+        self._fade_to = fade
+        self._faded: list[tuple[object, Geometry]] = []
         self._geometry = None
         self._model = None
         self._index = 0
@@ -181,6 +191,7 @@ class DefectCard(ViewportHUD):
         metrics = self._name.fontMetrics()
         self._name.setText(metrics.elidedText(name, Qt.TextElideMode.ElideRight, 100))
         self._show_current()
+        self._fade_scene()
         self.show()
         self._reposition()
         return None
@@ -214,6 +225,7 @@ class DefectCard(ViewportHUD):
         if self._geometry is None:
             return None
         self._stop_glow()
+        self._restore_scene()
         self._geometry = self._model = None
         self.highlight.hide()
         self.hide()
@@ -301,6 +313,7 @@ class DefectCard(ViewportHUD):
             self._on_swap,
         )
         self.mesh_replaced.emit(geometry)
+        self._fade_scene()
         self._render()
 
         self._stop_glow()
@@ -310,6 +323,7 @@ class DefectCard(ViewportHUD):
             MeshDefect("fixed", result.changed),
             color=Colors.SUCCESS,
             aim=False,
+            base_color=self._base_color(),
         )
         self._fixed = True
         self._set_status(
@@ -326,6 +340,27 @@ class DefectCard(ViewportHUD):
         self.mesh_replaced.emit(geometry)
         self.close_if_stale()
         self._render()
+        return None
+
+    def _base_color(self) -> "tuple[float, float, float] | None":
+        return self._geometry._appearance.get("base_color")
+
+    def _fade_scene(self) -> None:
+        # Fades only the actors; the stored appearance, which sessions save
+        # and the restore reads, keeps the user's opacity.
+        self._restore_scene()
+        for geometry in self._scene():
+            for actor in (geometry.actor, geometry.lod.actor):
+                if actor is not None:
+                    opacity = geometry._appearance.get("opacity", 1.0)
+                    actor.GetProperty().SetOpacity(min(opacity, self._fade_to))
+                    self._faded.append((actor, geometry))
+        return None
+
+    def _restore_scene(self) -> None:
+        for actor, geometry in self._faded:
+            actor.GetProperty().SetOpacity(geometry._appearance.get("opacity", 1.0))
+        self._faded.clear()
         return None
 
     def _set_glow(self, opacity: float) -> None:
@@ -372,7 +407,9 @@ class DefectCard(ViewportHUD):
         self._index = min(self._index, len(entries) - 1)
         defect = entries[self._index]
         model = self._model
-        self.highlight.show(model.vertices, model.triangles, defect)
+        self.highlight.show(
+            model.vertices, model.triangles, defect, base_color=self._base_color()
+        )
         self._what.setText(KINDS[defect.kind].label)
         self._index_label.setText(f"{self._index + 1} of {len(entries)}")
         self._set_status("Open")

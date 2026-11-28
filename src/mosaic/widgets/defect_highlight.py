@@ -32,6 +32,7 @@ class DefectHighlight:
         self.renderer = renderer
         self.defect: MeshDefect | None = None
         self._actor: vtkActor | None = None
+        self._solid: vtkActor | None = None
 
     def show(
         self,
@@ -40,6 +41,7 @@ class DefectHighlight:
         defect: MeshDefect,
         color: str = Colors.WARNING,
         aim: bool = True,
+        base_color: "tuple[float, float, float] | None" = None,
     ) -> None:
         """Highlight ``defect`` and optionally turn the camera towards it.
 
@@ -55,6 +57,9 @@ class DefectHighlight:
             Color of the highlight patch.
         aim : bool, optional
             Whether to turn the camera towards the defect.
+        base_color : tuple of float, optional
+            Mesh colour; when given, the patch is also drawn opaque in it under
+            the highlight, so it stays solid when the mesh around is faded.
         """
         self.hide()
         vertices = np.asarray(vertices, dtype=np.float64)
@@ -86,6 +91,15 @@ class DefectHighlight:
         self.renderer.AddActor(actor)
         self._actor, self.defect = actor, defect
 
+        if base_color is not None:
+            solid_mapper = vtkPolyDataMapper()
+            solid_mapper.SetInputData(polydata)
+            solid_mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-1, -1)
+            self._solid = vtkActor()
+            self._solid.SetMapper(solid_mapper)
+            self._solid.GetProperty().SetColor(*base_color[:3])
+            self.renderer.AddActor(self._solid)
+
         if not aim:
             return None
 
@@ -116,7 +130,8 @@ class DefectHighlight:
 
     def hide(self) -> None:
         """Remove the patch, if one is shown."""
-        if self._actor is not None:
-            self.renderer.RemoveActor(self._actor)
-        self._actor, self.defect = None, None
+        for actor in (self._actor, self._solid):
+            if actor is not None:
+                self.renderer.RemoveActor(actor)
+        self._actor, self._solid, self.defect = None, None, None
         return None
