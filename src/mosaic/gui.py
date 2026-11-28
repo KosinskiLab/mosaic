@@ -653,12 +653,18 @@ class App(QMainWindow):
             interactor.data_list.set_active_defect(None)
         return None
 
-    def _refresh_defects(self):
+    def _refresh_defects(self) -> None:
+        from .meshing.defects.check import KINDS
+
+        shown = self.defect_highlight.defect
+        if shown is not None and not getattr(Settings.ui, KINDS[shown.kind].setting):
+            self.defect_highlight.hide()
         for interactor in (self.cdata.data, self.cdata.models):
             if self.defect_highlight.defect is None:
                 interactor.data_list.set_active_defect(None)
             interactor.data_list.tree_widget.viewport().update()
         self.cdata.models.render_vtk()
+        return None
 
     def _toggle_appearance_panel(self):
         panel = self.appearance_panel
@@ -1143,9 +1149,7 @@ class App(QMainWindow):
             interactor.data_list.defect_requested.connect(self._show_defect)
             interactor.data_list.defect_hidden.connect(self._hide_defect)
         self.cdata.viewport.vtk_pre_render.connect(self._drop_stale_defect)
-        preference_menu.addMenu(
-            build_mesh_check_menu(self, self.defect_highlight, self._refresh_defects)
-        )
+        preference_menu.addMenu(build_mesh_check_menu(self, self._refresh_defects))
 
         viewing_action = QAction(icon("ph.eye"), "Viewing Mode", self)
         viewing_action.setShortcut(QKeySequence(Qt.Key.Key_Escape))
@@ -1869,7 +1873,6 @@ class App(QMainWindow):
 
 def build_mesh_check_menu(
     parent: QWidget | None,
-    highlight: DefectHighlight,
     refresh: Callable[[], None],
 ) -> CheckableMenu:
     """Build the Preferences > Mesh Check submenu.
@@ -1878,33 +1881,27 @@ def build_mesh_check_menu(
     ----------
     parent : QWidget or None
         Parent of the menu.
-    highlight : DefectHighlight
-        Highlight to hide when the kind of its defect is unticked.
     refresh : callable
-        Repaints the object lists after a kind was ticked or unticked.
+        Called after a kind is ticked or unticked.
 
     Returns
     -------
     CheckableMenu
         Menu with one checkable entry per defect kind.
     """
+    from .meshing.defects.check import KINDS
+
     menu = style_popup(CheckableMenu("Mesh Check", parent))
-    kinds = (
-        ("Holes", "mesh_check_holes", "hole"),
-        ("Twisted spots", "mesh_check_twisted", "twisted"),
-        ("Non-manifold edges", "mesh_check_nonmanifold", "nonmanifold"),
-    )
-    for label, setting, kind in kinds:
-        action = menu.addAction(label)
+    for kind in sorted(KINDS, key=lambda kind: kind != "hole"):
+        setting = KINDS[kind].setting
+        action = menu.addAction(KINDS[kind].plural)
         action.setCheckable(True)
         action.setChecked(getattr(Settings.ui, setting))
 
-        def toggled(checked: bool, setting: str = setting, kind: str = kind):
+        def toggled(checked: bool, setting: str = setting) -> None:
             setattr(Settings.ui, setting, checked)
-            shown = highlight.defect
-            if not checked and shown is not None and shown.kind == kind:
-                highlight.hide()
             refresh()
+            return None
 
         action.toggled.connect(toggled)
     return menu

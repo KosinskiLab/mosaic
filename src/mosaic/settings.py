@@ -128,6 +128,8 @@ class UISettings:
     mesh_check_holes: bool = True
     mesh_check_twisted: bool = True
     mesh_check_nonmanifold: bool = True
+    mesh_check_self: bool = True
+    mesh_check_tiny: bool = True
 
 
 @dataclass

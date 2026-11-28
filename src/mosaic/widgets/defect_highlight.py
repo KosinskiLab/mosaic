@@ -33,8 +33,15 @@ class DefectHighlight:
         self.defect: MeshDefect | None = None
         self._actor: vtkActor | None = None
 
-    def show(self, vertices: np.ndarray, faces: np.ndarray, defect: MeshDefect) -> None:
-        """Highlight ``defect`` and turn the camera towards it.
+    def show(
+        self,
+        vertices: np.ndarray,
+        faces: np.ndarray,
+        defect: MeshDefect,
+        color: str = Colors.WARNING,
+        aim: bool = True,
+    ) -> None:
+        """Highlight ``defect`` and optionally turn the camera towards it.
 
         Parameters
         ----------
@@ -44,6 +51,10 @@ class DefectHighlight:
             Mesh triangles, shape (M, 3).
         defect : MeshDefect
             Defect of this mesh to show.
+        color : str, optional
+            Color of the highlight patch.
+        aim : bool, optional
+            Whether to turn the camera towards the defect.
         """
         self.hide()
         vertices = np.asarray(vertices, dtype=np.float64)
@@ -69,11 +80,14 @@ class DefectHighlight:
         actor = vtkActor()
         actor.SetMapper(mapper)
         prop = actor.GetProperty()
-        prop.SetColor(QColor(Colors.WARNING).getRgbF()[:3])
+        prop.SetColor(QColor(color).getRgbF()[:3])
         prop.SetOpacity(0.55)
         prop.SetAmbient(0.5)
         self.renderer.AddActor(actor)
         self._actor, self.defect = actor, defect
+
+        if not aim:
+            return None
 
         target = vertices[defect.vertices].mean(axis=0)
         tri = vertices[patch]
@@ -86,6 +100,18 @@ class DefectHighlight:
         camera.SetFocalPoint(*target)
         camera.SetPosition(*(target + direction * distance))
         self.renderer.ResetCameraClippingRange()
+        return None
+
+    def set_opacity(self, value: float) -> None:
+        """Set the opacity of the patch if one is shown.
+
+        Parameters
+        ----------
+        value : float
+            Patch opacity from 0 (transparent) to 1 (opaque).
+        """
+        if self._actor is not None:
+            self._actor.GetProperty().SetOpacity(value)
         return None
 
     def hide(self) -> None:

@@ -30,7 +30,7 @@ _module_map = {
         "MeshMerger",
         "MeshSimplifier",
     ],
-    ".defects.check": ["MeshDefect", "check_mesh", "KINDS"],
+    ".defects.check": ["MeshDefect", "check_mesh", "KINDS", "Kind"],
     ".defects.fix": ["FixResult", "fix_defect"],
     ".hmff": ["equilibrate_fit"],
     ".coarse_graining": ["mesh_to_cg"],

@@ -7,20 +7,32 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
 from ..repair import get_ring_vertices
 from ..utils import to_open3d
 
-__all__ = ["KINDS", "MeshDefect", "check_mesh"]
+__all__ = ["KINDS", "Kind", "MeshDefect", "check_mesh"]
+
+
+class Kind(NamedTuple):
+    """How a defect kind is named and which setting shows it."""
+
+    label: str
+    plural: str
+    setting: str
+
 
 KINDS = {
-    "twisted": ("Twisted spot", "mesh_check_twisted"),
-    "nonmanifold": ("Non-manifold edge", "mesh_check_nonmanifold"),
-    "self": ("Self-intersection", "mesh_check_self"),
-    "tiny": ("Tiny triangles", "mesh_check_tiny"),
-    "hole": ("Hole", "mesh_check_holes"),
+    "twisted": Kind("Twisted spot", "Twisted spots", "mesh_check_twisted"),
+    "nonmanifold": Kind(
+        "Non-manifold edge", "Non-manifold edges", "mesh_check_nonmanifold"
+    ),
+    "self": Kind("Self-intersection", "Self-intersections", "mesh_check_self"),
+    "tiny": Kind("Tiny triangles", "Tiny triangles", "mesh_check_tiny"),
+    "hole": Kind("Hole", "Holes", "mesh_check_holes"),
 }
 
 # Healthy surface on the PR8-TS23 meshes meets at 171 to 180 degrees.

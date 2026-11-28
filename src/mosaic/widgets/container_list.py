@@ -793,6 +793,7 @@ def shown_defects(model: object) -> list["MeshDefect"]:
     list of MeshDefect
         Defects whose kind is ticked under Preferences > Mesh Check.
     """
+    from ..meshing.defects.check import KINDS
     from ..parametrization import TriangularMesh
 
     if not isinstance(model, TriangularMesh):
@@ -801,18 +802,17 @@ def shown_defects(model: object) -> list["MeshDefect"]:
     if model._defects is None and len(model.triangles) > 200_000:
         _check_in_background(model)
         return []
-    shown = {
-        "hole": Settings.ui.mesh_check_holes,
-        "twisted": Settings.ui.mesh_check_twisted,
-        "nonmanifold": Settings.ui.mesh_check_nonmanifold,
-    }
-    return [defect for defect in model.defects if shown[defect.kind]]
+    return [
+        defect
+        for defect in model.defects
+        if getattr(Settings.ui, KINDS[defect.kind].setting)
+    ]
 
 
 def _defect_label(defect: "MeshDefect") -> str:
     from ..meshing.defects.check import KINDS
 
-    return KINDS[defect.kind][0]
+    return KINDS[defect.kind].label
 
 
 class _DefectIconClicks(QObject):
