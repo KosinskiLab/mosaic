@@ -98,3 +98,16 @@ def test_base_colour_draws_the_area_opaque_under_the_glow():
         for i in range(renderer.GetActors().GetNumberOfItems())
     )
     assert opacities[-1] == 1.0 and opacities[0] < 1.0
+
+
+def test_camera_frames_the_defect_not_the_whole_mesh():
+    import trimesh
+
+    sphere = trimesh.creation.icosphere(subdivisions=5, radius=1000)
+    vs, fs = np.asarray(sphere.vertices, float), np.asarray(sphere.faces)[1:]
+    defect = check_mesh(vs, fs)[0]
+    renderer = vtk.vtkRenderer()
+    DefectHighlight(renderer).show(vs, fs, defect)
+    camera = renderer.GetActiveCamera()
+    distance = np.linalg.norm(np.subtract(camera.GetPosition(), camera.GetFocalPoint()))
+    assert distance < 500

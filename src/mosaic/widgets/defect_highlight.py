@@ -110,7 +110,7 @@ class DefectHighlight:
         if np.linalg.norm(direction) < np.finfo(float).eps:
             direction = np.subtract(camera.GetPosition(), camera.GetFocalPoint())
         direction = direction / np.linalg.norm(direction)
-        distance = 2.5 * np.ptp(vertices, axis=0).max()
+        distance = 3 * np.ptp(vertices[np.unique(patch)], axis=0).max()
         camera.SetFocalPoint(*target)
         camera.SetPosition(*(target + direction * distance))
         self.renderer.ResetCameraClippingRange()
