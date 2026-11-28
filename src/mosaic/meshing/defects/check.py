@@ -35,10 +35,7 @@ KINDS = {
     "hole": Kind("Hole", "Holes", "mesh_check_holes"),
 }
 
-# Healthy surface on the PR8-TS23 meshes meets at 171 to 180 degrees.
 _FOLD_DEGREES = 120.0
-# Testing every face pair is quadratic; crossings worth fixing sit next to
-# folds, twisted spots or non-manifold edges.
 _SELF_RINGS = 3
 
 

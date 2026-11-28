@@ -10,7 +10,7 @@ from mosaic.meshing.defects.check import check_mesh
 from mosaic.meshing.utils import to_open3d
 from mosaic.parametrization import TriangularMesh
 from mosaic.sculpt.controller import Brush, EventKind, MeshHit, SculptController
-from mosaic.sculpt.erase import faces_in_brush
+from mosaic.sculpt.erase import faces_under_brush
 from mosaic.sculpt.mode import SculptInteractorStyle
 from mosaic.undo import STACK
 from mosaic.widgets.container_list import shown_defects
@@ -35,10 +35,12 @@ def _sculpt(radius):
     return controller, geometry
 
 
-def _stroke(controller, point):
+def _stroke(controller, point, face=-1):
     controller._pick = MagicMock(
         return_value=MeshHit(
-            world_position=np.asarray(point, float), normal=np.array([0.0, 0.0, 1.0])
+            world_position=np.asarray(point, float),
+            normal=np.array([0.0, 0.0, 1.0]),
+            face=face,
         )
     )
     controller.handle_event(EventKind.LMB_DOWN, 5, 5)
@@ -46,9 +48,33 @@ def _stroke(controller, point):
     controller.handle_event(EventKind.LMB_UP, 6, 6)
 
 
-def test_faces_in_brush_needs_all_three_vertices():
-    faces = np.array([[0, 1, 2], [1, 2, 3]])
-    np.testing.assert_array_equal(faces_in_brush(faces, np.array([0, 1, 2])), [1, 0])
+def test_brush_covers_the_triangles_whose_centres_it_holds():
+    vs, fs = _grid_mesh(n=9)
+    centre = np.array([0.5, 0.5, 0.0])
+    inside = np.linalg.norm(vs[fs].mean(axis=1) - centre, axis=1) <= 0.2
+    found = faces_under_brush(vs[fs].mean(axis=1), centre, 0.2, face=-1)
+    np.testing.assert_array_equal(found, inside)
+
+
+def _triangles(vs, fs):
+    return {frozenset(map(tuple, np.round(vs[f], 6).tolist())) for f in fs}
+
+
+def test_small_brush_selects_the_triangle_under_the_cursor():
+    controller, geometry = _sculpt(radius=1e-4)
+    vs, fs = geometry.model.vertices.copy(), geometry.model.triangles.copy()
+    _stroke(controller, vs[fs[17]].mean(axis=0), face=17)
+    controller.commit_erase()
+    removed = _triangles(vs, fs) - _triangles(
+        geometry.model.vertices, geometry.model.triangles
+    )
+    assert removed == _triangles(vs, fs[[17]])
+
+
+def test_selection_leaves_the_mesh_colours_alone():
+    controller, geometry = _sculpt(radius=0.2)
+    _stroke(controller, [0.5, 0.5, 0.0])
+    assert not controller._tint_active
 
 
 def test_erase_strokes_build_a_selection_until_commit():

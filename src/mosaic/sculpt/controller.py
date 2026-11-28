@@ -9,7 +9,7 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -25,7 +25,7 @@ from .adapter import (
     swap_geometry_topology,
     sync_model_vertices,
 )
-from .erase import faces_in_brush
+from .erase import ErasePreview, faces_under_brush
 from .overlay import SculptOverlay
 from .session import (
     TOOL_BY_HOTKEY,
@@ -63,6 +63,7 @@ class Brush:
 class MeshHit:
     world_position: np.ndarray
     normal: np.ndarray
+    face: int = -1
 
 
 def pick_mesh(
@@ -80,6 +81,7 @@ def pick_mesh(
     return MeshHit(
         world_position=np.asarray(picker.GetPickPosition(), dtype=np.float64),
         normal=np.asarray(picker.GetPickNormal(), dtype=np.float64),
+        face=int(picker.GetCellId()),
     )
 
 
@@ -145,6 +147,8 @@ class SculptController:
         # Avoid round-tripping ``set_color()`` every move when already cleared.
         self._tint_active: bool = False
         self._erase: np.ndarray | None = None
+        self._erase_preview: ErasePreview | None = None
+        self._erase_centres: np.ndarray | None = None
         self.radius_bounds: tuple[float, float] = (0.5, 500.0)
         self.smooth_strength: float = _DEFAULT_SMOOTH_STRENGTH
 
@@ -163,7 +167,7 @@ class SculptController:
         self.session.set_tool(self._initial_tool())
         self._writer = PolyDataPointWriter(geometry._data)
         self._tint_active = False
-        self._erase = None
+        self._clear_erase()
         self._apply_tool_color(self.session.tool)
 
     def detach(self) -> None:
@@ -184,7 +188,7 @@ class SculptController:
         if self.session is not None:
             self.session.cancel_stroke()
         self._clear_tint()
-        self._erase = None
+        self._clear_erase()
         self.session = None
         self._geometry = None
         self._writer = None
@@ -208,6 +212,7 @@ class SculptController:
         self._picker.SetTolerance(0.001)
         self._overlay = SculptOverlay()
         self._overlay.attach(renderer)
+        self._erase_preview = ErasePreview(renderer, TOOL_BY_ID["erase"].color)
         if self.session is not None:
             self._apply_tool_color(self.session.tool)
 
@@ -233,7 +238,9 @@ class SculptController:
         if self._overlay is not None and self._renderer is not None:
             self._overlay.detach(self._renderer)
 
+        self._clear_erase()
         self._overlay = None
+        self._erase_preview = None
         self._renderer = None
         self._mesh_actor = None
         self._picker = None
@@ -262,9 +269,7 @@ class SculptController:
         return None
 
     def set_tool(self, tool: str) -> None:
-        if self._erase is not None:
-            self._erase = None
-            self._clear_tint()
+        self._clear_erase()
         self._apply_tool_color(tool)
         if self.session is None:
             return None
@@ -319,14 +324,17 @@ class SculptController:
         if hit is None:
             return None
 
+        # Erase selects triangles; a brush smaller than one covers no vertex.
+        if tool == "erase":
+            session.begin_stroke()
+            target = session.target
+            self._erase_centres = target.vs[target.fs].mean(axis=1)
+            self._stamp_erase(session, hit)
+            return self._request_render()
+
         active = self._brush_active(hit)
         if active.indices.size == 0 and tool != "patch":
             return None
-
-        if tool == "erase":
-            session.begin_stroke()
-            self._stamp_erase(session, active)
-            return self._request_render()
 
         if tool == "grab":
             session.begin_stroke(
@@ -361,6 +369,10 @@ class SculptController:
         if hit is None:
             return None
 
+        if tool == "erase":
+            self._stamp_erase(session, hit)
+            return self._request_render()
+
         active = self._brush_active(hit)
         if active.indices.size == 0:
             return None
@@ -371,10 +383,6 @@ class SculptController:
 
         if tool == "patch":
             self._stamp_patch(session, active)
-            return self._request_render()
-
-        if tool == "erase":
-            self._stamp_erase(session, active)
             return self._request_render()
         return None
 
@@ -443,12 +451,21 @@ class SculptController:
         else:
             self._clear_tint()
 
-    def _stamp_erase(self, session: SculptSession, active: ActiveSet) -> None:
-        """Add the faces inside the brush to the selection; mark them up."""
-        faces = session.target.fs
-        selected = faces_in_brush(faces, active.indices)
+    def _stamp_erase(self, session: SculptSession, hit: MeshHit) -> None:
+        """Add the triangles under the brush to the selection and show them."""
+        target = session.target
+        selected = faces_under_brush(
+            self._erase_centres, hit.world_position, self.brush.radius, hit.face
+        )
         self._erase = selected if self._erase is None else self._erase | selected
-        self._apply_tint(np.unique(faces[self._erase]))
+        if self._erase_preview is not None:
+            self._erase_preview.show(target.vs, target.fs[self._erase])
+        return None
+
+    def _clear_erase(self) -> None:
+        self._erase = None
+        if self._erase_preview is not None:
+            self._erase_preview.hide()
         return None
 
     def commit_erase(self) -> None:
@@ -462,8 +479,7 @@ class SculptController:
         target = session.target
         before = (target.vs.copy(), target.fs.copy())
         new_vs, new_fs, _ = remove_faces(target.vs, target.fs, selected)
-        self._erase = None
-        self._tint_active = False
+        self._clear_erase()
         swap_geometry_topology(geometry, new_vs, new_fs)
         self.adopt_topology(geometry)
         self._push_topology_undo("Sculpt: erase", geometry, before, (new_vs, new_fs))
@@ -572,7 +588,12 @@ class SculptController:
     def _pick(self, x: int, y: int) -> MeshHit | None:
         if self._renderer is None or self._picker is None or self._mesh_actor is None:
             return None
-        return pick_mesh(self._picker, self._renderer, x, y, self._mesh_actor)
+        hit = pick_mesh(self._picker, self._renderer, x, y, self._mesh_actor)
+        if hit is None or self._geometry is None:
+            return hit
+        # The picker counts the point cells drawn before the triangles.
+        offset = self._geometry._data.GetVerts().GetNumberOfCells()
+        return replace(hit, face=hit.face - offset)
 
     def _brush_active(self, hit: MeshHit) -> ActiveSet:
         if self.session is None:
@@ -744,7 +765,7 @@ class SculptController:
             return None
         if self.session is not None:
             self.session.target.replace_topology(*read_geometry_arrays(geometry))
-        self._erase = None
+        self._clear_erase()
         self._writer = PolyDataPointWriter(geometry._data)
         return None
 
