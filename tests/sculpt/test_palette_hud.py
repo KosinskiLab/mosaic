@@ -15,7 +15,7 @@ def palette(qtbot):
 def test_palette_constructs(palette):
     assert palette is not None
     assert not palette.isVisible()
-    for tool in ("view", "grab", "smooth", "patch"):
+    for tool in ("erase", "grab", "smooth", "patch"):
         assert tool in palette._tool_buttons
         text = palette._tool_buttons[tool].text()
         assert tool.title() in text  # natural label
@@ -84,7 +84,18 @@ def test_set_strength_does_not_emit(palette, qtbot):
 
 def test_palette_defaults_to_view_tool(palette):
     assert palette.current_tool() == "view"
-    assert palette._tool_buttons["view"].isChecked()
+    assert not any(b.isChecked() for b in palette._tool_buttons.values())
+
+
+def test_palette_has_no_view_button(palette):
+    assert "view" not in palette._tool_buttons
+
+
+def test_viewing_unchecks_every_tool(palette):
+    palette.set_tool("grab")
+    palette.set_tool("view")
+    assert palette.current_tool() == "view"
+    assert not any(b.isChecked() for b in palette._tool_buttons.values())
 
 
 def test_set_radius_range_rescales_without_emitting(palette, qtbot):

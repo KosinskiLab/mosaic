@@ -62,14 +62,16 @@ class ToolSpec(NamedTuple):
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("view", "1", "1  View", (0.75, 0.78, 0.82)),
+    ToolSpec("erase", "1", "1  Erase", (0.86, 0.36, 0.33)),
     ToolSpec("grab", "2", "2  Grab", (0.98, 0.75, 0.18)),
     ToolSpec("smooth", "3", "3  Smooth", (0.18, 0.62, 0.78)),
     ToolSpec("patch", "4", "4  Patch", (0.72, 0.32, 0.78)),
-    ToolSpec("erase", "5", "5  Erase", (0.86, 0.36, 0.33)),
 )
 
-TOOL_BY_ID: dict[str, ToolSpec] = {t.id: t for t in TOOLS}
+# Plain viewing has no button or hotkey; pressing the active tool again returns to it.
+_VIEW = ToolSpec("view", "", "View", (0.75, 0.78, 0.82))
+
+TOOL_BY_ID: dict[str, ToolSpec] = {t.id: t for t in (*TOOLS, _VIEW)}
 TOOL_BY_HOTKEY: dict[str, str] = {t.hotkey: t.id for t in TOOLS}
 
 

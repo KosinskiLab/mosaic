@@ -44,9 +44,12 @@ class SculptShortcutFilter(QObject):
 
     def _set_tool(self, tool: str) -> None:
         if self._mode is not None:
-            self._mode.set_tool(tool)
+            self._mode.toggle_tool(tool)
             return None
         # Fallback for tests that exercise the filter without a mode object.
+        session = self._controller.session
+        if session is not None and session.tool == tool:
+            tool = "view"
         if self._hud is not None:
             self._hud.set_tool(tool)
         if self._controller.session is not None:

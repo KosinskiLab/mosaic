@@ -73,7 +73,6 @@ class SculptPaletteHUD(ViewportHUD):
             self._tool_buttons[tool.id] = btn
             button_layout.addWidget(btn)
 
-        self._tool_buttons[TOOLS[0].id].setChecked(True)
         main.addWidget(button_row)
 
         self._radius_row = SliderRow(
@@ -123,11 +122,16 @@ class SculptPaletteHUD(ViewportHUD):
     def set_tool(self, tool: str):
         """Programmatically select a tool button without emitting ``toolChanged``."""
         btn = self._tool_buttons.get(tool)
-        if btn is None:
-            return None
         self._suppress_tool_signal = True
         try:
-            btn.setChecked(True)
+            if btn is not None:
+                btn.setChecked(True)
+                return None
+            # An exclusive group cannot uncheck its last checked button.
+            self._button_group.setExclusive(False)
+            for other in self._tool_buttons.values():
+                other.setChecked(False)
+            self._button_group.setExclusive(True)
         finally:
             self._suppress_tool_signal = False
         return None

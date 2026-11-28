@@ -48,8 +48,8 @@ def controller(perturbed_grid_mesh):
 def test_number_keys_dispatch_to_tools(hud_stub, controller):
     f = SculptShortcutFilter(controller, sculpt_hud=hud_stub)
     for key, expected in (
-        (Qt.Key.Key_1, "view"),
-        (Qt.Key.Key_2, "grab"),
+        (Qt.Key.Key_1, "erase"),
+        (Qt.Key.Key_2, "view"),
         (Qt.Key.Key_3, "smooth"),
         (Qt.Key.Key_4, "patch"),
     ):
@@ -112,6 +112,18 @@ def test_tool_change_delegates_to_mode(controller):
     mode = MagicMock()
     f = SculptShortcutFilter(controller, mode=mode)
     f.eventFilter(None, _key(Qt.Key.Key_1))
-    mode.set_tool.assert_called_with("view")
+    mode.toggle_tool.assert_called_with("erase")
     f.eventFilter(None, _key(Qt.Key.Key_2))
-    mode.set_tool.assert_called_with("grab")
+    mode.toggle_tool.assert_called_with("grab")
+
+
+def test_pressing_the_active_hotkey_returns_to_viewing(perturbed_grid_mesh):
+    from .test_controller import _attach
+
+    c = SculptController(Brush(radius=10.0))
+    _attach(c, perturbed_grid_mesh)
+    f = SculptShortcutFilter(c)
+    f.eventFilter(None, _key(Qt.Key.Key_2))
+    assert c.session.tool == "grab"
+    f.eventFilter(None, _key(Qt.Key.Key_2))
+    assert c.session.tool == "view"

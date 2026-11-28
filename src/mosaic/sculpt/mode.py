@@ -185,8 +185,21 @@ class SculptMode:
                 pass
         return None
 
+    def toggle_tool(self, tool: str) -> None:
+        """Switch to ``tool``, or back to viewing when it is already active.
+
+        Parameters
+        ----------
+        tool : str
+            Tool id from a hotkey or a palette button.
+        """
+        session = self.controller.session
+        active = session.tool if session is not None else None
+        self.set_tool("view" if tool == active else tool)
+        return None
+
     def _on_hud_tool_changed(self, tool: str) -> None:
-        self.set_tool(tool)
+        self.toggle_tool(tool)
         self._viewport.render_vtk()
 
     def _on_hud_radius_changed(self, value: float) -> None:

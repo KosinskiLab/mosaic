@@ -150,7 +150,7 @@ def test_hotkey_changes_tool(perturbed_grid_mesh):
     c = SculptController()
     _attach(c, perturbed_grid_mesh)
     c.handle_hotkey("1")
-    assert c.session.tool == "view"
+    assert c.session.tool == "erase"
     c.handle_hotkey("2")
     assert c.session.tool == "grab"
     c.handle_hotkey("3")
