@@ -19,7 +19,74 @@ from qtpy.QtCore import (
 from qtpy.QtGui import QColor, QEnterEvent, QPainter, QPaintEvent, QPen, QShowEvent
 from qtpy.QtWidgets import QWidget
 
-__all__ = ["ViewportHUD", "paint_hud_panel"]
+from ..stylesheets import Colors, Typography
+
+__all__ = ["HUD_STYLE", "ViewportHUD", "paint_hud_panel"]
+
+HUD_STYLE = f"""
+QSlider {{
+    height: 24px;
+}}
+QSlider::groove:horizontal {{
+    background: rgba(255, 255, 255, 0.10);
+    height: 3px;
+    border-radius: 1px;
+}}
+QSlider::handle:horizontal {{
+    background: rgba(255, 255, 255, 0.85);
+    width: 10px;
+    height: 10px;
+    margin: -4px 0;
+    border-radius: 5px;
+    border: none;
+}}
+QSlider::handle:horizontal:hover {{
+    background: #ffffff;
+}}
+QSlider::sub-page:horizontal {{
+    background: rgba(255, 255, 255, 0.22);
+    border-radius: 1px;
+}}
+QLabel {{
+    color: rgba(255, 255, 255, 0.55);
+    font-size: {Typography.SMALL}px;
+    background: transparent;
+}}
+QPushButton {{
+    color: rgba(255, 255, 255, 0.75);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 4px;
+    padding: 3px 8px;
+    font-size: {Typography.SMALL}px;
+}}
+QPushButton:hover {{
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.95);
+}}
+QPushButton:checked {{
+    background: {Colors.alpha("PRIMARY", 0.28)};
+    color: #ffffff;
+    border: 1px solid {Colors.alpha("PRIMARY", 0.55)};
+}}
+QPushButton:disabled {{
+    color: rgba(255, 255, 255, 0.25);
+}}
+QPushButton#close {{
+    background: transparent;
+    border: none;
+    padding: 2px 6px;
+}}
+QLabel#value {{
+    color: rgba(255, 255, 255, 0.88);
+}}
+QLabel#success {{
+    color: {Colors.SUCCESS};
+}}
+QLabel#warning {{
+    color: {Colors.WARNING};
+}}
+"""
 
 _BG_IDLE = QColor(30, 32, 38, 160)
 _BG_HOVER = QColor(36, 38, 46, 235)

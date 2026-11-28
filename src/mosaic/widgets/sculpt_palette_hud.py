@@ -24,63 +24,13 @@ from qtpy.QtWidgets import (
 )
 
 from ..sculpt.session import TOOLS
-from ..stylesheets import Colors, Typography
 from .sliders import SliderRow
-from .viewport_hud import ViewportHUD
+from .viewport_hud import HUD_STYLE, ViewportHUD
 
 if TYPE_CHECKING:
     from ..gui import App
 
 __all__ = ["SculptPaletteHUD"]
-
-
-_STYLE = f"""
-QSlider {{
-    height: 24px;
-}}
-QSlider::groove:horizontal {{
-    background: rgba(255, 255, 255, 0.10);
-    height: 3px;
-    border-radius: 1px;
-}}
-QSlider::handle:horizontal {{
-    background: rgba(255, 255, 255, 0.85);
-    width: 10px;
-    height: 10px;
-    margin: -4px 0;
-    border-radius: 5px;
-    border: none;
-}}
-QSlider::handle:horizontal:hover {{
-    background: #ffffff;
-}}
-QSlider::sub-page:horizontal {{
-    background: rgba(255, 255, 255, 0.22);
-    border-radius: 1px;
-}}
-QLabel {{
-    color: rgba(255, 255, 255, 0.55);
-    font-size: {Typography.SMALL}px;
-    background: transparent;
-}}
-QPushButton {{
-    color: rgba(255, 255, 255, 0.75);
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 4px;
-    padding: 3px 8px;
-    font-size: {Typography.SMALL}px;
-}}
-QPushButton:hover {{
-    background: rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.95);
-}}
-QPushButton:checked {{
-    background: {Colors.alpha("PRIMARY", 0.28)};
-    color: #ffffff;
-    border: 1px solid {Colors.alpha("PRIMARY", 0.55)};
-}}
-"""
 
 
 class SculptPaletteHUD(ViewportHUD):
@@ -153,7 +103,7 @@ class SculptPaletteHUD(ViewportHUD):
         self._strength_row.valueChanged.connect(self._on_strength_changed)
         main.addWidget(self._strength_row)
 
-        self.setStyleSheet(_STYLE)
+        self.setStyleSheet(HUD_STYLE)
 
     def _on_tool_clicked(self, tool: str):
         if self._suppress_tool_signal:
