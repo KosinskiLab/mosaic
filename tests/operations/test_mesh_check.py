@@ -200,3 +200,12 @@ def test_flat_sheets_crossing_each_other_are_found():
     )
     vs, fs = np.vstack([va, vb]), np.vstack([fa, fb + len(va)])
     assert "self" in {d.kind for d in check_mesh(vs, fs)}
+
+
+def test_crossings_are_the_same_in_small_batches():
+    from mosaic.meshing.defects.check import _crossing_vertices
+
+    vs, fs = _fold_overs()
+    whole = _crossing_vertices(vs, fs)
+    assert whole.any()
+    np.testing.assert_array_equal(_crossing_vertices(vs, fs, batch=7), whole)

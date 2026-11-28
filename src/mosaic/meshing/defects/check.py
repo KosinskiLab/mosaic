@@ -170,35 +170,46 @@ def _problems(
     return holes, marks, fold
 
 
-def _crossing_vertices(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+def _crossing_vertices(
+    vertices: np.ndarray, faces: np.ndarray, batch: int = 1_000_000
+) -> np.ndarray:
     """Mark the vertices of triangles that pass through each other.
 
     Every edge is cast as a ray; a hit strictly between its ends on a triangle
     sharing neither end is a crossing. Open3D's spatial index keeps this near
-    linear, unlike testing every pair of triangles.
+    linear, unlike testing every pair of triangles. Rays go in batches of
+    ``batch`` edges, which bounds the memory of the hit lists.
     """
     import open3d as o3d
 
+    n = len(vertices)
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
-    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    edges = np.sort(edges, axis=1)
+    keys = np.unique(edges[:, 0] * n + edges[:, 1])
+    edges = np.stack([keys // n, keys % n], axis=1)
     # Open3D casts in float32; centring keeps the precision of large coordinates.
     points = (vertices - vertices.mean(axis=0)).astype(np.float32)
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(
         o3d.core.Tensor(points), o3d.core.Tensor(faces.astype(np.uint32))
     )
-    start, end = points[edges[:, 0]], points[edges[:, 1]]
-    hits = scene.list_intersections(o3d.core.Tensor(np.hstack([start, end - start])))
 
-    ray = np.repeat(np.arange(len(edges)), np.diff(hits["ray_splits"].numpy()))
-    hit = faces[hits["primitive_ids"].numpy().astype(np.int64)]
-    t = hits["t_hit"].numpy()
-    shares_end = (hit == edges[ray, :1]).any(axis=1) | (hit == edges[ray, 1:]).any(
-        axis=1
-    )
-    crossing = (t > 1e-6) & (t < 1 - 1e-6) & ~shares_end
-    marked = np.concatenate([hit[crossing].ravel(), edges[ray[crossing]].ravel()])
-    return _mask(len(vertices), marked)
+    marked = [np.zeros(0, dtype=np.int64)]
+    for first in range(0, len(edges), batch):
+        part = edges[first : first + batch]
+        start, end = points[part[:, 0]], points[part[:, 1]]
+        hits = scene.list_intersections(
+            o3d.core.Tensor(np.hstack([start, end - start]))
+        )
+        ray = np.repeat(np.arange(len(part)), np.diff(hits["ray_splits"].numpy()))
+        hit = faces[hits["primitive_ids"].numpy().astype(np.int64)]
+        t = hits["t_hit"].numpy()
+        shares_end = (hit == part[ray, :1]).any(axis=1) | (hit == part[ray, 1:]).any(
+            axis=1
+        )
+        crossing = (t > 1e-6) & (t < 1 - 1e-6) & ~shares_end
+        marked += [hit[crossing].ravel(), part[ray[crossing]].ravel()]
+    return _mask(n, np.concatenate(marked))
 
 
 def _interior_angles(
