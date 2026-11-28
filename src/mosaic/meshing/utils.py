@@ -30,6 +30,7 @@ __all__ = [
     "fill_mesh",
     "merge_meshes",
     "remesh",
+    "remove_faces",
     "scale",
     "to_open3d",
     "to_tsi",
@@ -77,6 +78,32 @@ def scale(mesh: "open3d.geometry.TriangleMesh", scaling: ArrayLike):
     vertices = np.multiply(np.asarray(mesh.vertices).copy(), scaling)
     triangles = np.asarray(mesh.triangles).copy()
     return to_open3d(vertices, triangles)
+
+
+def remove_faces(
+    vertices: np.ndarray, faces: np.ndarray, remove: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Drop faces and the vertices no remaining face uses.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    faces : np.ndarray
+        Triangles, shape (M, 3).
+    remove : np.ndarray
+        Boolean mask of the faces to drop, shape (M,).
+
+    Returns
+    -------
+    tuple of np.ndarray
+        New vertices, new faces, and the old index of each new vertex.
+    """
+    keep = faces[~remove]
+    kept = np.unique(keep)
+    remap = np.full(len(vertices), -1, dtype=np.int64)
+    remap[kept] = np.arange(len(kept))
+    return vertices[kept], remap[keep], kept
 
 
 def _orientation_conflicts(faces: np.ndarray) -> int:

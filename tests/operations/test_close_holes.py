@@ -1,6 +1,8 @@
+import igl
 import numpy as np
 
-from mosaic.meshing.repair import close_holes
+from mosaic.meshing.repair import close_holes, fill_loop, get_ring_vertices
+from mosaic.meshing.utils import remove_faces
 
 
 def _grid_with_holes(n, holes):
@@ -88,3 +90,32 @@ def test_fill_does_not_reuse_existing_edges():
     )
     _, counts = np.unique(edges, axis=0, return_counts=True)
     assert counts.max() <= 2
+
+
+def test_ring_vertices_of_a_grid_corner():
+    vs, fs = _grid_with_holes(4, set())
+    np.testing.assert_array_equal(get_ring_vertices(vs, fs, [0], n=1), [0, 1, 4, 5])
+    np.testing.assert_array_equal(
+        get_ring_vertices(vs, fs, [0], n=2), [0, 1, 2, 4, 5, 6, 8, 9, 10]
+    )
+
+
+def test_remove_faces_drops_unused_vertices():
+    vs, fs = _grid_with_holes(3, set())
+    remove = np.zeros(len(fs), bool)
+    remove[[0, 1]] = True
+    new_vs, new_fs, kept = remove_faces(vs, fs, remove)
+    assert 0 not in kept
+    np.testing.assert_array_equal(kept[new_fs], fs[~remove])
+    np.testing.assert_array_equal(new_vs, vs[kept])
+
+
+def test_fill_loop_closes_one_hole_and_keeps_the_other():
+    vs, fs = _grid_with_holes(8, {(1, 1), (5, 5)})
+    loops = igl.boundary_loop_all(fs)
+    inner = [l for l in loops if len(l) == 4]
+    outer = max(loops, key=len)
+    new_vs, new_fs = fill_loop(vs, fs, np.asarray(inner[0]))
+    after = igl.boundary_loop_all(new_fs)
+    assert len(after) == len(loops) - 1
+    assert sorted(max(after, key=len)) == sorted(outer)

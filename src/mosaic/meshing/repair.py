@@ -25,6 +25,7 @@ __all__ = [
     "bridge_boundaries",
     "close_holes",
     "fair_mesh",
+    "fill_loop",
     "get_ring_vertices",
     "triangulation_refine_leipa",
 ]
@@ -282,31 +283,75 @@ def get_mollified_edge_length(
 
 def get_ring_vertices(
     V: np.ndarray, F: np.ndarray, query_vertices: Sequence[int], n: int = 1
-):
-    """
-    Find n-ring vertices for given vertices in a mesh.
-    Args:
-        V: #V by 3 vertices array
-        F: #F by 3 faces array
-        query_vertices: list/array of vertex indices
-        n: integer specifying the number of rings (default=1)
-    Returns:
-        ring_vertices: set of vertex indices up to n rings away
-    """
-    vertex_set = set(query_vertices)
-    if n < 1:
-        return vertex_set
+) -> np.ndarray:
+    """Return the vertices within ``n`` rings of ``query_vertices``.
 
-    A = igl.adjacency_matrix(F)
-    current_ring = set(query_vertices)
-    for i in range(n):
-        next_ring = set()
-        for v in current_ring:
-            next_ring.update(A.getrow(v).indices)
-        vertex_set.update(next_ring)
-        current_ring = next_ring
+    Parameters
+    ----------
+    V : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    F : np.ndarray
+        Triangles, shape (M, 3).
+    query_vertices : sequence of int
+        Vertices to grow from.
+    n : int, optional
+        Number of rings, by default 1.
 
-    return vertex_set
+    Returns
+    -------
+    np.ndarray
+        Sorted indices of the query vertices and their ``n``-ring neighbours.
+    """
+    mask = np.zeros(len(V), dtype=bool)
+    mask[np.asarray(query_vertices, dtype=np.int64)] = True
+    for _ in range(n):
+        mask[np.unique(F[mask[F].any(axis=1)])] = True
+    return np.flatnonzero(mask)
+
+
+def fill_loop(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loop: np.ndarray,
+    density_factor: float = float(np.sqrt(2)),
+    n_ring: int = 2,
+    smoothness: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Close one boundary loop, refine the new faces and fair them.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    faces : np.ndarray
+        Triangles, shape (M, 3).
+    loop : np.ndarray
+        Vertex indices of the boundary loop to close.
+    density_factor : float, optional
+        Refinement density of the new faces, by default sqrt(2).
+    n_ring : int, optional
+        Rings around the new vertices that fairing may move, by default 2.
+    smoothness : float, optional
+        Fairing smoothness, by default 1.0.
+
+    Returns
+    -------
+    tuple of np.ndarray or None
+        New vertices and faces, or None when the loop could not be closed.
+    """
+    n_faces = len(faces)
+    closed = _close_hole(vertices, faces.copy(), np.asarray(loop, dtype=np.int64))
+    if len(closed) == n_faces:
+        return None
+    new_vs, new_fs, _ = triangulation_refine_leipa(
+        vertices, closed, np.arange(n_faces, len(closed)), density_factor
+    )
+    new_vids = np.arange(len(vertices), len(new_vs))
+    if len(new_vids):
+        new_vs = fair_mesh(
+            new_vs, new_fs, new_vids, smoothness=smoothness, n_ring=n_ring
+        )
+    return new_vs, new_fs
 
 
 def _fair_mesh(

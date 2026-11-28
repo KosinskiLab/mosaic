@@ -13,6 +13,7 @@ _module_map = {
         "center_mesh",
         "to_tsi",
         "fill_mesh",
+        "remove_faces",
     ],
     ".repair": [
         "fair_mesh",
@@ -20,6 +21,7 @@ _module_map = {
         "close_holes",
         "bridge_boundaries",
         "triangulation_refine_leipa",
+        "fill_loop",
     ],
     ".volume": [
         "mesh_volume",
