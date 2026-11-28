@@ -17,7 +17,7 @@ import igl
 import numpy as np
 import scipy.sparse
 
-from .utils import _orientation_conflicts
+from .utils import _orientation_conflicts, remove_faces
 
 _epsilon = 1e-16
 
@@ -429,6 +429,7 @@ def fair_mesh(
     curvature_weight: float = 0.0,
     pressure: float = 0.0,
     n_ring: int = 0,
+    support_rings: int = 3,
     **kwargs,
 ):
     """
@@ -455,6 +456,9 @@ def fair_mesh(
         Units match the input coordinate system. Default 0.0.
     n_ring : int, optional
         n_ring vertices around vids to consider for fairing. Default 0.
+    support_rings : int, optional
+        Rings of fixed vertices around the faired ones the solve includes.
+        Three reproduce the solve over the whole mesh. Default 3.
     """
     if smoothness == 0 and curvature_weight == 0 and pressure == 0:
         return vs
@@ -471,16 +475,24 @@ def fair_mesh(
     vs_scale = np.where(np.abs(vs_scale) <= 1e-6, 1, vs_scale)
     vs = vs / vs_scale
 
+    # Vertices outside vids only anchor the solve, so a region around vids
+    # gives the same result; a singular spot elsewhere then cannot spread.
+    support = get_ring_vertices(vs, fs, vids, support_rings)
+    near = np.isin(fs, support).any(axis=1)
+    sub_vs, sub_fs, kept = remove_faces(vs, fs, ~near)
+    sub_vids = np.searchsorted(kept, vids)
+
     fair_kwargs = {"smoothness": smoothness, "curvature_weight": curvature_weight}
-    out_vs = _fair_mesh(vs, fs, vids, **fair_kwargs)
+    out_sub = _fair_mesh(sub_vs, sub_fs, sub_vids, **fair_kwargs)
 
     # Two step to avoid degenerate normal vectors of inferred vertices
     if pressure != 0:
-        out_vs_world = out_vs * vs_scale + vs_center
-        normals = igl.per_vertex_normals(out_vs_world, fs)
-        out_vs[vids] += (pressure / vs_scale) * normals[vids]
-        out_vs = _fair_mesh(out_vs, fs, vids, **fair_kwargs)
+        normals = igl.per_vertex_normals(out_sub * vs_scale + vs_center, sub_fs)
+        out_sub[sub_vids] += (pressure / vs_scale) * normals[sub_vids]
+        out_sub = _fair_mesh(out_sub, sub_fs, sub_vids, **fair_kwargs)
 
+    out_vs = vs.copy()
+    out_vs[kept] = out_sub
     return out_vs * vs_scale + vs_center
 
 

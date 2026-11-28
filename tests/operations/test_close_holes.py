@@ -132,3 +132,44 @@ def test_fill_loop_keeps_the_patch_when_fairing_fails(monkeypatch):
     new_vs, new_fs = fill_loop(vs, fs, np.asarray(loop))
     assert np.isfinite(new_vs).all()
     assert len(new_fs) > len(fs)
+
+
+def _noisy_sphere():
+    import trimesh
+
+    sphere = trimesh.creation.icosphere(subdivisions=6, radius=100)
+    vs = np.asarray(sphere.vertices, float)
+    vs = vs + np.random.default_rng(0).normal(0, 0.5, vs.shape)
+    return vs, np.asarray(sphere.faces)
+
+
+def test_fairing_a_patch_matches_the_whole_mesh_solve():
+    from mosaic.meshing import repair
+
+    vs, fs = _noisy_sphere()
+    vids = get_ring_vertices(vs, fs, get_ring_vertices(vs, fs, [0], 3), 2)
+    centre = vs.mean(axis=0)
+    scale = np.std(vs - centre)
+    whole = repair._fair_mesh((vs - centre) / scale, fs, vids) * scale + centre
+    faired = repair.fair_mesh(vs, fs, vids)
+    np.testing.assert_allclose(faired, whole, atol=1e-6)
+
+
+def test_fairing_ignores_trouble_far_from_the_patch(monkeypatch):
+    import scipy.sparse
+
+    from mosaic.meshing import repair
+
+    vs, fs = _noisy_sphere()
+    vids = get_ring_vertices(vs, fs, [int(np.argmax(vs[:, 2]))], 3)
+    real = repair._robust_laplacian
+
+    def poisoned(V, F, *args, **kwargs):
+        L, M = real(V, F, *args, **kwargs)
+        mass = M.diagonal().copy()
+        mass[V[:, 2] < -0.5] = np.nan
+        return L, scipy.sparse.diags(mass).tocsc()
+
+    monkeypatch.setattr(repair, "_robust_laplacian", poisoned)
+    faired = repair.fair_mesh(vs, fs, vids)
+    assert np.isfinite(faired).all()
