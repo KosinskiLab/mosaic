@@ -348,9 +348,12 @@ def fill_loop(
     )
     new_vids = np.arange(len(vertices), len(new_vs))
     if len(new_vids):
-        new_vs = fair_mesh(
+        faired = fair_mesh(
             new_vs, new_fs, new_vids, smoothness=smoothness, n_ring=n_ring
         )
+        # A singular fairing solve returns NaN; the unfaired patch still closes.
+        if np.isfinite(faired).all():
+            new_vs = faired
     return new_vs, new_fs
 
 

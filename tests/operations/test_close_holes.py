@@ -119,3 +119,16 @@ def test_fill_loop_closes_one_hole_and_keeps_the_other():
     after = igl.boundary_loop_all(new_fs)
     assert len(after) == len(loops) - 1
     assert sorted(max(after, key=len)) == sorted(outer)
+
+
+def test_fill_loop_keeps_the_patch_when_fairing_fails(monkeypatch):
+    from mosaic.meshing import repair
+
+    monkeypatch.setattr(
+        repair, "fair_mesh", lambda vs, *args, **kwargs: np.full_like(vs, np.nan)
+    )
+    vs, fs = _grid_with_holes(8, {(3, 3)})
+    loop = next(l for l in igl.boundary_loop_all(fs) if len(l) == 4)
+    new_vs, new_fs = fill_loop(vs, fs, np.asarray(loop))
+    assert np.isfinite(new_vs).all()
+    assert len(new_fs) > len(fs)

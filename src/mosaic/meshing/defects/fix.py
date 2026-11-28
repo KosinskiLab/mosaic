@@ -83,10 +83,14 @@ def fix_defect(
     attempts = []
     for rings in range(0 if defect.kind == "hole" else 1, max_rings + 1):
         new_vs, new_fs, area = _attempt(vertices, faces, seed, rings)
+        if not np.isfinite(new_vs).all():
+            continue
         left, found = _left(new_vs, new_fs, area, max_hole_fraction)
         if left == 0:
             return FixResult(new_vs, new_fs, np.flatnonzero(area), "fixed", found)
         attempts.append((left, new_vs, new_fs, np.flatnonzero(area), found))
+    if not attempts:
+        return None
     left, new_vs, new_fs, changed, found = min(attempts, key=lambda a: a[0])
     if left < before:
         return FixResult(new_vs, new_fs, changed, "improved", found)

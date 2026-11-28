@@ -73,3 +73,16 @@ def test_fix_result_carries_the_check_of_the_new_mesh():
     result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
     expected = check_mesh(result.vertices, result.faces)
     assert [d.kind for d in result.defects] == [d.kind for d in expected]
+
+
+def test_fix_never_returns_non_finite_vertices(monkeypatch):
+    real = fix.fill_loop
+
+    def broken(vertices, faces, loop, **kwargs):
+        out = real(vertices, faces, loop, **kwargs)
+        return None if out is None else (np.full_like(out[0], np.nan), out[1])
+
+    monkeypatch.setattr(fix, "fill_loop", broken)
+    vs, fs, _ = _twisted_rim()
+    result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
+    assert result is None or np.isfinite(result.vertices).all()
