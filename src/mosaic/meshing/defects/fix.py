@@ -12,7 +12,7 @@ import numpy as np
 
 from ..repair import fill_loop, get_ring_vertices
 from ..utils import remove_faces
-from .check import MeshDefect, _mask, check_mesh
+from .check import MeshDefect, _crossing_vertices, _mask, check_mesh
 
 __all__ = ["FixResult", "fix_defect"]
 
@@ -147,17 +147,11 @@ def _relax_crossings(
     """Move the vertices of crossing triangles halfway to their neighbours."""
     import scipy.sparse
 
-    from ..utils import to_open3d
-
     n = len(vertices)
     near = _mask(n, get_ring_vertices(vertices, faces, seed, 1))
-    local = np.flatnonzero(near[faces].all(axis=1))
-    pairs = np.asarray(
-        to_open3d(vertices, faces[local]).get_self_intersecting_triangles()
-    )
-    if len(pairs) == 0:
+    free = np.flatnonzero(_crossing_vertices(vertices, faces[near[faces].all(axis=1)]))
+    if len(free) == 0:
         raise ValueError("No crossing triangles near the defect")
-    free = np.unique(faces[local[pairs.ravel()]])
 
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
     adjacency = scipy.sparse.coo_matrix(
