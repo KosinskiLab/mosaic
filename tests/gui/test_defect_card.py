@@ -288,3 +288,37 @@ def test_fix_repaints_the_list(qapp, shown_kinds, inline_tasks):
     _fix(card, inline_tasks)
     qapp.processEvents()
     assert paints.count > 0
+
+
+def test_late_result_keeps_a_stroke_made_while_fixing(qapp, shown_kinds, inline_tasks):
+    from mosaic.sculpt.adapter import PolyDataPointWriter, sync_model_vertices
+
+    geometry = _geometry(*_holed())
+    card, _ = _card([geometry])
+    card.open(geometry)
+    model = geometry.model
+    card.fix()
+    stroked = np.asarray(geometry.points, dtype=np.float64).copy()
+    stroked[0] += 0.5
+    PolyDataPointWriter(geometry._data).write(stroked)
+    sync_model_vertices(geometry, stroked)
+    inline_tasks.pop()()
+    assert geometry.model is model
+    np.testing.assert_allclose(geometry.model.vertices[0], stroked[0])
+
+
+def test_failing_fix_reports_could_not_fix(
+    qapp, shown_kinds, inline_tasks, monkeypatch
+):
+    from mosaic.meshing.defects import fix
+
+    def broken(*args, **kwargs):
+        raise RuntimeError
+
+    monkeypatch.setattr(fix, "fix_defect", broken)
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix(card, inline_tasks)
+    assert card.status == "Could not fix"
+    assert card._fix.isEnabled() and card._next.isEnabled()

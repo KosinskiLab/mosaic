@@ -6,6 +6,7 @@ Copyright (c) 2024-2026 European Molecular Biology Laboratory
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -240,7 +241,6 @@ class DefectCard(ViewportHUD):
     def fix(self) -> None:
         """Fix the shown defect in the background."""
         from .. import parallel
-        from ..meshing.defects import fix
         from ..meshing.defects.check import KINDS
 
         entries = shown_defects(self._model)
@@ -249,15 +249,16 @@ class DefectCard(ViewportHUD):
         defect = entries[self._index]
         geometry, model = self._geometry, self._model
         label = KINDS[defect.kind].label
+        submitted = (model.vertices.copy(), model.triangles.copy())
+        state = (_points(geometry), *submitted)
         self._set_status("Fixing")
         for button in (self._prev, self._next, self._fix):
             button.setEnabled(False)
         parallel.submit_task(
             f"Fix {label} {geometry._meta.get('name', '')}".rstrip(),
-            fix.fix_defect,
-            lambda result: self._on_fixed(geometry, model, label, result),
-            model.vertices,
-            model.triangles,
+            _fix_or_none,
+            lambda result: self._on_fixed(geometry, state, label, result),
+            *submitted,
             defect,
         )
         return None
@@ -265,21 +266,27 @@ class DefectCard(ViewportHUD):
     def _on_fixed(
         self,
         geometry: "Geometry",
-        model: object,
+        state: tuple[np.ndarray, np.ndarray, np.ndarray],
         label: str,
         result: "FixResult | None",
     ) -> None:
         from ..meshing.defects.check import MeshDefect
         from ..sculpt.adapter import push_topology_undo, swap_geometry_topology
 
-        if self._geometry is not geometry or geometry.model is not model:
+        if self._geometry is not geometry:
+            return None
+        # Grab and smooth edit the mesh in place, so compare what was fixed.
+        model = geometry.model
+        current = (_points(geometry), model.vertices, model.triangles)
+        if not all(np.array_equal(a, b) for a, b in zip(current, state)):
+            self._show_current()
             return None
         if result is None:
             self._show_current()
             self._set_status("Could not fix", "warning")
             return None
 
-        before = (model.vertices.copy(), model.triangles.copy())
+        before = state[1:]
         swap_geometry_topology(geometry, result.vertices, result.faces)
         self._model = geometry.model
         # Construction may rewind faces; the check then no longer applies.
@@ -424,3 +431,20 @@ def connect_defect_card(
     card.mesh_replaced.connect(adopt)
     viewport.vtk_pre_render.connect(card.close_if_stale)
     return refresh
+
+
+def _points(geometry: "Geometry") -> np.ndarray:
+    return np.array(geometry.points)
+
+
+def _fix_or_none(
+    vertices: np.ndarray, faces: np.ndarray, defect: object
+) -> "FixResult | None":
+    """Run the fix in a worker; a failure counts as nothing to apply."""
+    from ..meshing.defects import fix
+
+    try:
+        return fix.fix_defect(vertices, faces, defect)
+    except Exception:
+        logging.getLogger(__name__).exception("Fixing a mesh defect failed")
+        return None
