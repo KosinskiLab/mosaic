@@ -74,6 +74,7 @@ from .widgets import (
     UpdatePill,
     ViewerModes,
 )
+from .widgets.container_list import _defect_notifier
 from .widgets.defect_card import DefectCard, connect_defect_card
 from .widgets.defect_highlight import DefectHighlight
 from .widgets.dock import CheckableMenu, style_popup, toggle_dock
@@ -725,6 +726,7 @@ class App(QMainWindow):
 
         self.status_indicator.connect_signals()
         self.cdata.viewport.status_message.connect(self.status_indicator.show_task)
+        _defect_notifier().unchecked.connect(self.status_indicator.show_task)
 
         from .widgets.appsettings import AppSettingsPanel
 

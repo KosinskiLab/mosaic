@@ -143,3 +143,16 @@ def test_large_mesh_is_checked_in_a_worker_job(qapp, all_kinds_shown, monkeypatc
     callback(func(*args))
     assert [d.kind for d in shown_defects(model)] == ["hole"]
     assert checked == [1]
+
+
+def test_too_large_mesh_is_not_checked_and_says_so(qapp, all_kinds_shown, monkeypatch):
+    from mosaic import parallel
+
+    monkeypatch.setattr(parallel, "submit_task", lambda *args, **kwargs: pytest.fail())
+    notes = []
+    container_list._defect_notifier().unchecked.connect(notes.append)
+    model = _holed_mesh()
+    assert shown_defects(model, background_faces=10, max_faces=100) == []
+    assert shown_defects(model, background_faces=10, max_faces=100) == []
+    assert model._defects is None
+    assert len(notes) == 1

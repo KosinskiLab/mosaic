@@ -736,9 +736,11 @@ class SessionTreeItem(QTreeWidgetItem):
 
 class _DefectNotifier(QObject):
     checked = Signal()
+    unchecked = Signal(str)
 
 
 _pending_checks: set[int] = set()
+_unchecked: set[int] = set()
 _notifier: _DefectNotifier | None = None
 
 
@@ -782,7 +784,9 @@ def _check_in_background(model: "TriangularMesh") -> None:
     return None
 
 
-def shown_defects(model: object, background_faces: int = 25_000) -> list["MeshDefect"]:
+def shown_defects(
+    model: object, background_faces: int = 25_000, max_faces: int = 5_000_000
+) -> list["MeshDefect"]:
     """Return the defects of ``model`` whose kind is shown.
 
     Parameters
@@ -793,6 +797,9 @@ def shown_defects(model: object, background_faces: int = 25_000) -> list["MeshDe
         Meshes with more faces are checked in a worker job and show nothing
         until it reports back, by default 25,000 (about 0.1 s on the GUI
         thread).
+    max_faces : int, optional
+        Meshes with more faces are not checked, by default 5,000,000; the
+        check would need more memory than a workstation has.
 
     Returns
     -------
@@ -804,7 +811,15 @@ def shown_defects(model: object, background_faces: int = 25_000) -> list["MeshDe
 
     if not isinstance(model, TriangularMesh):
         return []
-    if model._defects is None and len(model.triangles) > background_faces:
+    faces = len(model.triangles)
+    if model._defects is None and faces > max_faces:
+        if id(model) not in _unchecked:
+            _unchecked.add(id(model))
+            _defect_notifier().unchecked.emit(
+                f"Not checked for defects: {faces:,} faces"
+            )
+        return []
+    if model._defects is None and faces > background_faces:
         _check_in_background(model)
         return []
     return [
