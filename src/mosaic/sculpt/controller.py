@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import vtk
 
-from mosaic.meshing.utils import _edge_lengths
+from mosaic.meshing.utils import _edge_lengths, remove_faces
 
 from .adapter import (
     PolyDataPointWriter,
@@ -25,6 +25,7 @@ from .adapter import (
     swap_geometry_topology,
     sync_model_vertices,
 )
+from .erase import faces_in_brush
 from .overlay import SculptOverlay
 from .session import (
     TOOL_BY_HOTKEY,
@@ -42,7 +43,7 @@ from .tools import (
 
 if TYPE_CHECKING:
     from ..geometry import Geometry
-    from .session import PositionRecord, SnapshotRecord
+    from .session import PositionRecord
 
 __all__ = ["Brush", "EventKind", "MeshHit", "SculptController"]
 
@@ -143,6 +144,7 @@ class SculptController:
 
         # Avoid round-tripping ``set_color()`` every move when already cleared.
         self._tint_active: bool = False
+        self._erase: np.ndarray | None = None
         self.radius_bounds: tuple[float, float] = (0.5, 500.0)
         self.smooth_strength: float = _DEFAULT_SMOOTH_STRENGTH
 
@@ -161,6 +163,7 @@ class SculptController:
         self.session.set_tool(self._initial_tool())
         self._writer = PolyDataPointWriter(geometry._data)
         self._tint_active = False
+        self._erase = None
         self._apply_tool_color(self.session.tool)
 
     def detach(self) -> None:
@@ -181,6 +184,7 @@ class SculptController:
         if self.session is not None:
             self.session.cancel_stroke()
         self._clear_tint()
+        self._erase = None
         self.session = None
         self._geometry = None
         self._writer = None
@@ -258,6 +262,9 @@ class SculptController:
         return None
 
     def set_tool(self, tool: str) -> None:
+        if self._erase is not None:
+            self._erase = None
+            self._clear_tint()
         self._apply_tool_color(tool)
         if self.session is None:
             return None
@@ -316,6 +323,11 @@ class SculptController:
         if active.indices.size == 0 and tool != "patch":
             return None
 
+        if tool == "erase":
+            session.begin_stroke()
+            self._stamp_erase(session, active)
+            return self._request_render()
+
         if tool == "grab":
             session.begin_stroke(
                 anchor_world=active.hit_point,
@@ -360,6 +372,10 @@ class SculptController:
         if tool == "patch":
             self._stamp_patch(session, active)
             return self._request_render()
+
+        if tool == "erase":
+            self._stamp_erase(session, active)
+            return self._request_render()
         return None
 
     def _on_lmb_up(self) -> None:
@@ -368,6 +384,8 @@ class SculptController:
             return None
         if session.tool == "patch":
             self._commit_patch(session)
+        elif session.tool == "erase":
+            session.cancel_stroke()
         else:
             record = session.commit_stroke()
             if self._writer is not None:
@@ -425,6 +443,34 @@ class SculptController:
         else:
             self._clear_tint()
 
+    def _stamp_erase(self, session: SculptSession, active: ActiveSet) -> None:
+        """Add the faces inside the brush to the selection; mark them up."""
+        faces = session.target.fs
+        selected = faces_in_brush(faces, active.indices)
+        self._erase = selected if self._erase is None else self._erase | selected
+        self._apply_tint(np.unique(faces[self._erase]))
+        return None
+
+    def commit_erase(self) -> None:
+        """Remove the faces selected with Erase, as one undo step."""
+        geometry, session, selected = self._geometry, self.session, self._erase
+        if geometry is None or session is None or selected is None:
+            return None
+        if not selected.any():
+            return None
+
+        target = session.target
+        before = (target.vs.copy(), target.fs.copy())
+        new_vs, new_fs, _ = remove_faces(target.vs, target.fs, selected)
+        self._erase = None
+        self._tint_active = False
+        swap_geometry_topology(geometry, new_vs, new_fs)
+        self.adopt_topology(geometry)
+        self._push_topology_undo("Sculpt: erase", geometry, before, (new_vs, new_fs))
+        if self._topology_callback is not None:
+            self._topology_callback()
+        return None
+
     def _commit_patch(self, session: SculptSession) -> None:
         painted = session.painted_boundary_indices()
         target = session.target
@@ -448,7 +494,12 @@ class SculptController:
         self._tint_active = False
         swap_geometry_topology(geometry, target.vs, target.fs)
         self._writer = PolyDataPointWriter(geometry._data)
-        self._push_patch_undo(geometry, record)
+        self._push_topology_undo(
+            "Sculpt: patch",
+            geometry,
+            (record.before_vs, record.before_fs),
+            (record.after_vs, record.after_fs),
+        )
         if self._topology_callback is not None:
             self._topology_callback()
         return None
@@ -652,7 +703,13 @@ class SculptController:
         )
         return None
 
-    def _push_patch_undo(self, geometry: "Geometry", record: "SnapshotRecord") -> None:
+    def _push_topology_undo(
+        self,
+        label: str,
+        geometry: "Geometry",
+        before: tuple[np.ndarray, np.ndarray],
+        after: tuple[np.ndarray, np.ndarray],
+    ) -> None:
         # Capture the render trigger now; see _push_stroke_undo for why the
         # controller's live callback is unreliable once sculpt mode is gone.
         render = self._topology_callback or self._render_callback
@@ -665,10 +722,10 @@ class SculptController:
             return None
 
         push_topology_undo(
-            "Sculpt: patch",
+            label,
             getattr(geometry, "uuid", None),
-            (record.before_vs, record.before_fs),
-            (record.after_vs, record.after_fs),
+            before,
+            after,
             self._resolve_live,
             on_swap,
         )
@@ -687,6 +744,7 @@ class SculptController:
             return None
         if self.session is not None:
             self.session.target.replace_topology(*read_geometry_arrays(geometry))
+        self._erase = None
         self._writer = PolyDataPointWriter(geometry._data)
         return None
 

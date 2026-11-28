@@ -274,6 +274,12 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
     def _swallow(self, obj: vtk.vtkInteractorStyle, event: str):
         return None
 
+    def remove_selected(self) -> None:
+        """Remove the faces selected with Erase; the app's Delete calls this."""
+        if self.controller is not None:
+            self.controller.commit_erase()
+        return None
+
     def _event_position(self):
         return self.GetInteractor().GetEventPosition()
 

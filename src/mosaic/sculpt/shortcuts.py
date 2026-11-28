@@ -73,6 +73,10 @@ class SculptShortcutFilter(QObject):
             self._set_tool(tool)
             return True
 
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._controller.commit_erase()
+            return True
+
         if key == Qt.Key.Key_BracketLeft:
             self._controller.handle_hotkey("[")
             self._sync_radius()
