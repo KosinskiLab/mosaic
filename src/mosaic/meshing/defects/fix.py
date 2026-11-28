@@ -50,11 +50,12 @@ def fix_defect(
 ) -> FixResult | None:
     """Fix one problem of a mesh, topology before geometry.
 
-    Tiny triangles are remeshed in place together with two rings around
-    them. Any other badly shaped area is removed with one ring of faces
-    around it and the opening is filled; a hole is filled without cutting.
-    While problems are left in the changed area, the fix starts again with
-    one more ring.
+    Crossing triangles are first relaxed towards their neighbours, which
+    keeps the faces, then relaxed and remeshed in place. Tiny triangles are remeshed in place together with two
+    rings around them. Any other badly shaped area, and a self-intersection
+    relaxing cannot undo, is removed with one ring of faces around it and the
+    opening is filled; a hole is filled without cutting. While problems are
+    left in the changed area, the fix starts again with one more ring.
 
     Parameters
     ----------
@@ -79,14 +80,20 @@ def fix_defect(
     around = _mask(len(vertices), get_ring_vertices(vertices, faces, seed, 1))
     before, _ = _left(vertices, faces, around)
 
-    attempt, first = _cut_and_fill, 0 if defect.kind == "hole" else 1
     if defect.kind == "tiny":
-        attempt, first = _remesh_around, 2
+        steps = [(_remesh_around, rings) for rings in range(2, max_rings + 1)]
+    else:
+        first = 0 if defect.kind == "hole" else 1
+        steps = [(_cut_and_fill, rings) for rings in range(first, max_rings + 1)]
+    if defect.kind == "self":
+        relax = [(_relax_crossings, count) for count in range(1, 4)]
+        tidy = [(_relax_and_remesh, count) for count in range(1, 4)]
+        steps = relax + tidy + steps
 
     attempts = []
-    for rings in range(first, max_rings + 1):
+    for attempt, size in steps:
         try:
-            new_vs, new_fs, area = attempt(vertices, faces, seed, rings)
+            new_vs, new_fs, area = attempt(vertices, faces, seed, size)
         except ValueError:
             continue
         if not np.isfinite(new_vs).all():
@@ -132,6 +139,45 @@ def _cut_and_fill(
         new_vs, new_fs = filled
         new_area = np.concatenate([new_area, np.ones(added, dtype=bool)])
     return new_vs, new_fs, new_area
+
+
+def _relax_crossings(
+    vertices: np.ndarray, faces: np.ndarray, seed: np.ndarray, steps: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Move the vertices of crossing triangles halfway to their neighbours."""
+    import scipy.sparse
+
+    from ..utils import to_open3d
+
+    n = len(vertices)
+    near = _mask(n, get_ring_vertices(vertices, faces, seed, 1))
+    local = np.flatnonzero(near[faces].all(axis=1))
+    pairs = np.asarray(
+        to_open3d(vertices, faces[local]).get_self_intersecting_triangles()
+    )
+    if len(pairs) == 0:
+        raise ValueError("No crossing triangles near the defect")
+    free = np.unique(faces[local[pairs.ravel()]])
+
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    adjacency = scipy.sparse.coo_matrix(
+        (np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(n, n)
+    ).tocsr()
+    adjacency = ((adjacency + adjacency.T) > 0).astype(np.float64)[free]
+    degree = np.asarray(adjacency.sum(axis=1))
+
+    out = vertices.copy()
+    for _ in range(steps):
+        out[free] = 0.5 * (out[free] + (adjacency @ out) / degree)
+    return out, faces, _mask(n, np.union1d(seed, free))
+
+
+def _relax_and_remesh(
+    vertices: np.ndarray, faces: np.ndarray, seed: np.ndarray, steps: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Relax crossing triangles, then remesh the area around them."""
+    relaxed, faces, area = _relax_crossings(vertices, faces, seed, steps)
+    return _remesh_around(relaxed, faces, np.flatnonzero(area), 2)
 
 
 def _remesh_around(

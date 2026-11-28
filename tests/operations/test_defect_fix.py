@@ -5,7 +5,13 @@ from mosaic.meshing.defects import fix
 from mosaic.meshing.defects.check import check_mesh
 from mosaic.meshing.defects.fix import fix_defect
 
-from .test_mesh_check import _crease, _icosphere, _split_sliver, _twisted_rim
+from .test_mesh_check import (
+    _crease,
+    _fold_overs,
+    _icosphere,
+    _split_sliver,
+    _twisted_rim,
+)
 
 
 def _holed():
@@ -107,3 +113,15 @@ def test_fix_tiny_triangles_on_a_thin_tube():
     result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
     assert result.outcome == "fixed"
     assert check_mesh(result.vertices, result.faces) == []
+
+
+def test_fold_over_is_fixed_without_moving_the_surface():
+    import trimesh
+
+    vs, fs = _fold_overs()
+    entry = next(d for d in check_mesh(vs, fs) if d.kind == "self")
+    result = fix_defect(vs, fs, entry)
+    assert result.outcome == "fixed"
+    surface = trimesh.Trimesh(vs, fs, process=False)
+    _, distance, _ = trimesh.proximity.closest_point(surface, result.vertices)
+    assert distance.max() < 2
