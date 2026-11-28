@@ -1,0 +1,75 @@
+import igl
+import numpy as np
+
+from mosaic.meshing.defects import fix
+from mosaic.meshing.defects.check import _interior_angles, check_mesh
+from mosaic.meshing.defects.fix import fix_defect
+
+from .test_mesh_check import _crease, _icosphere, _twisted_rim
+
+
+def _holed():
+    vs, fs = _icosphere()
+    return vs, fs[~np.isin(fs, 0).any(axis=1)]
+
+
+def _rows(faces):
+    return {tuple(row) for row in np.sort(faces, axis=1).tolist()}
+
+
+def test_fix_removes_a_twisted_area_and_its_hole():
+    vs, fs, _ = _twisted_rim()
+    result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
+    assert result.outcome == "fixed"
+    assert check_mesh(result.vertices, result.faces) == []
+
+
+def test_fix_fills_a_clean_hole_without_cutting():
+    vs, fs = _holed()
+    result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
+    kept = np.unique(fs)
+    remap = np.full(len(vs), -1)
+    remap[kept] = np.arange(len(kept))
+    assert result.outcome == "fixed"
+    assert _rows(remap[fs]) <= _rows(result.faces)
+
+
+def test_fix_trims_at_the_open_edge_without_closing_it():
+    vs, fs = _icosphere()
+    fs = fs[vs[fs].mean(axis=1)[:, 2] < 3]
+    border = np.concatenate(igl.boundary_loop_all(fs))
+    near = np.zeros(len(vs), bool)
+    near[border] = True
+    for _ in range(2):
+        near[np.unique(fs[near[fs].any(axis=1)])] = True
+    inside = near[fs].all(axis=1) & ~np.isin(fs, border).any(axis=1)
+    fs = fs.copy()
+    face = np.flatnonzero(inside)[0]
+    fs[face] = fs[face, ::-1]
+    found = check_mesh(vs, fs)
+    assert [d.kind for d in found] == ["twisted"]
+    result = fix_defect(vs, fs, found[0])
+    assert len(igl.boundary_loop_all(result.faces)) == 1
+    assert check_mesh(result.vertices, result.faces) == []
+
+
+def test_fix_leaves_no_fold_or_crossing_in_the_changed_area():
+    vs, fs = _crease()
+    result = fix_defect(vs, fs, next(d for d in check_mesh(vs, fs) if d.kind == "self"))
+    edges, angles = _interior_angles(result.vertices, result.faces)
+    inside = np.isin(edges, result.changed).all(axis=1)
+    assert not (angles[inside] < 120).any()
+    assert "self" not in {d.kind for d in check_mesh(result.vertices, result.faces)}
+
+
+def test_fix_returns_none_when_nothing_improves(monkeypatch):
+    monkeypatch.setattr(fix, "fill_loop", lambda *args, **kwargs: None)
+    vs, fs = _holed()
+    assert fix_defect(vs, fs, check_mesh(vs, fs)[0]) is None
+
+
+def test_fix_result_carries_the_check_of_the_new_mesh():
+    vs, fs, _ = _twisted_rim()
+    result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
+    expected = check_mesh(result.vertices, result.faces)
+    assert [d.kind for d in result.defects] == [d.kind for d in expected]

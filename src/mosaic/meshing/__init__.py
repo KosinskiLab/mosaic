@@ -31,6 +31,7 @@ _module_map = {
         "MeshSimplifier",
     ],
     ".defects.check": ["MeshDefect", "check_mesh", "KINDS"],
+    ".defects.fix": ["FixResult", "fix_defect"],
     ".hmff": ["equilibrate_fit"],
     ".coarse_graining": ["mesh_to_cg"],
     ".texture": ["TextureSampler"],
