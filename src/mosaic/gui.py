@@ -83,7 +83,7 @@ from .widgets.volume_viewer_hud import VolumeViewerHUD
 if TYPE_CHECKING:
     from .formats.tomogram_matching import LinkWriteResult
     from .geometry import Geometry
-    from .meshing.check import MeshDefect
+    from .meshing.defects.check import MeshDefect
     from .widgets.container_list import SessionListWidget
 
 # From v1.3.2 these are no longer configurable in favor of vtk recommended defaults

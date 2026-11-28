@@ -13,7 +13,7 @@ from vtkmodules.vtkCommonCore import vtkPoints
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
 from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper, vtkRenderer
 
-from ..meshing.check import MeshDefect
+from ..meshing.defects.check import MeshDefect
 from ..stylesheets import Colors
 
 __all__ = ["DefectHighlight"]

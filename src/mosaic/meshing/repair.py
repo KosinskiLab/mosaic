@@ -282,7 +282,7 @@ def get_mollified_edge_length(
 
 
 def get_ring_vertices(
-    V: np.ndarray, F: np.ndarray, query_vertices: Sequence[int], n: int = 1
+    V: np.ndarray, F: np.ndarray, query_vertices: np.ndarray | Sequence[int], n: int = 1
 ) -> np.ndarray:
     """Return the vertices within ``n`` rings of ``query_vertices``.
 
@@ -292,7 +292,7 @@ def get_ring_vertices(
         Vertex coordinates, shape (N, 3).
     F : np.ndarray
         Triangles, shape (M, 3).
-    query_vertices : sequence of int
+    query_vertices : np.ndarray or sequence of int
         Vertices to grow from.
     n : int, optional
         Number of rings, by default 1.

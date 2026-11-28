@@ -1,7 +1,8 @@
 import numpy as np
 import open3d as o3d
+import trimesh
 
-from mosaic.meshing.check import check_mesh
+from mosaic.meshing.defects.check import check_mesh
 from mosaic.meshing.utils import to_open3d
 from mosaic.parametrization import TriangularMesh
 
@@ -31,7 +32,6 @@ def test_small_hole_is_a_defect():
     vs, fs = _sphere()
     defects = check_mesh(vs, fs[1:])
     assert [d.kind for d in defects] == ["hole"]
-    assert defects[0].perimeter > 0
 
 
 def test_large_opening_is_not_a_defect():
@@ -87,3 +87,71 @@ def test_checking_one_mesh_does_not_block_another(monkeypatch):
     elapsed = time.perf_counter() - start
     worker.join()
     assert elapsed < 0.5
+
+
+def _icosphere():
+    sphere = trimesh.creation.icosphere(subdivisions=3, radius=10)
+    return np.asarray(sphere.vertices, float), np.asarray(sphere.faces)
+
+
+def _split_sliver(vs, fs, face):
+    a, b, c = fs[face]
+    vs = np.vstack([vs, vs[a] + 0.03 * (vs[b] - vs[a]) + 0.01 * (vs[c] - vs[a])])
+    n = len(vs) - 1
+    rest = np.delete(fs, face, axis=0)
+    return vs, np.vstack([rest, [[a, b, n], [b, c, n], [c, a, n]]])
+
+
+def _twisted_rim():
+    vs, fs = _icosphere()
+    ring = np.isin(fs, 0).any(axis=1)
+    removed = np.unique(fs[ring])
+    fs = fs[~ring].copy()
+    rim = np.flatnonzero(np.isin(fs, removed).any(axis=1))[0]
+    fs[rim] = fs[rim, ::-1]
+    return vs, fs, removed[removed != 0]
+
+
+def _crease():
+    nx, ny = 8, 14
+    xs, ys = np.meshgrid(np.arange(nx, dtype=float), np.arange(ny, dtype=float))
+    u, x = ys.ravel(), xs.ravel()
+    y = np.where(u <= 6, u, 6 - (u - 6) * np.cos(np.radians(25)))
+    z = np.where(u <= 6, 0, (u - 6) * np.sin(np.radians(25)))
+    z = np.where(u > 7, z - (u - 7) * 3.0, z)
+    fs = []
+    for i in range(ny - 1):
+        for j in range(nx - 1):
+            a, b = i * nx + j, i * nx + j + 1
+            c, d = (i + 1) * nx + j, (i + 1) * nx + j + 1
+            fs += [[a, b, d], [a, d, c]]
+    return np.stack([x, y, z], axis=1), np.array(fs)
+
+
+def test_split_slivers_are_tiny_triangles():
+    assert [d.kind for d in check_mesh(*_split_sliver(*_icosphere(), 0))] == ["tiny"]
+
+
+def test_hole_on_a_twisted_rim_is_part_of_the_twisted_area():
+    vs, fs, rim = _twisted_rim()
+    found = check_mesh(vs, fs)
+    assert [d.kind for d in found] == ["twisted"]
+    assert np.isin(rim, found[0].vertices).all()
+
+
+def test_clean_hole_stays_a_hole():
+    vs, fs = _icosphere()
+    assert [d.kind for d in check_mesh(vs, fs[~np.isin(fs, 0).any(axis=1)])] == ["hole"]
+
+
+def test_crease_diving_through_the_surface_is_a_self_intersection():
+    assert [d.kind for d in check_mesh(*_crease())] == ["self"]
+
+
+def test_two_separate_tiny_spots_are_two_entries():
+    vs, fs = _icosphere()
+    top = int(np.argmax(vs[fs].mean(axis=1)[:, 2]))
+    bottom = int(np.argmin(vs[fs].mean(axis=1)[:, 2]))
+    vs, fs = _split_sliver(vs, fs, max(top, bottom))
+    vs, fs = _split_sliver(vs, fs, min(top, bottom))
+    assert [d.kind for d in check_mesh(vs, fs)] == ["tiny", "tiny"]

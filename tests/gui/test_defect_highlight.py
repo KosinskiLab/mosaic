@@ -2,7 +2,7 @@ import numpy as np
 import open3d as o3d
 import vtk
 
-from mosaic.meshing.check import check_mesh
+from mosaic.meshing.defects.check import check_mesh
 from mosaic.widgets.defect_highlight import DefectHighlight
 
 

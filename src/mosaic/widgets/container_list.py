@@ -46,7 +46,7 @@ from .message_box import MosaicMessageBox
 if TYPE_CHECKING:
     from ..data import MosaicData
     from ..geometry import Geometry
-    from ..meshing.check import MeshDefect
+    from ..meshing.defects.check import MeshDefect
     from ..parametrization import TriangularMesh
 
 
@@ -810,11 +810,9 @@ def shown_defects(model: object) -> list["MeshDefect"]:
 
 
 def _defect_label(defect: "MeshDefect") -> str:
-    if defect.kind == "hole":
-        return f"Hole, {defect.perimeter:,.0f} Å around"
-    if defect.kind == "twisted":
-        return "Twisted spot"
-    return "Non-manifold edge"
+    from ..meshing.defects.check import KINDS
+
+    return KINDS[defect.kind][0]
 
 
 class _DefectIconClicks(QObject):
