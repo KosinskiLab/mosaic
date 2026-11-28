@@ -183,3 +183,15 @@ def test_duplicate_vertices_do_not_warn():
 def test_fold_limit_decides_where_crossings_are_looked_for():
     vs, fs = _crease()
     assert [d.kind for d in check_mesh(vs, fs, fold_degrees=10.0)] == []
+
+
+def _fold_overs():
+    from pathlib import Path
+
+    data = np.load(Path(__file__).parent / "data" / "mitochondria_fold_overs.npz")
+    return data["vertices"].astype(float), data["faces"].astype(np.int64)
+
+
+def test_fold_overs_far_apart_are_separate_entries():
+    kinds = [d.kind for d in check_mesh(*_fold_overs())]
+    assert kinds.count("self") == 2

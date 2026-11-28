@@ -58,6 +58,7 @@ def check_mesh(
     max_hole_fraction: float = 0.15,
     fold_degrees: float = 120.0,
     crossing_rings: int = 3,
+    fold_rings: int = 2,
 ) -> list[MeshDefect]:
     """Find a mesh's badly shaped areas and holes.
 
@@ -78,6 +79,10 @@ def check_mesh(
         Self-intersections are looked for within this many rings of folds,
         twisted spots and non-manifold edges, by default 3. Testing every
         face pair is quadratic.
+    fold_rings : int, optional
+        Folds join problems into one area only within this many rings of a
+        problem, by default 2, so the natural folds of a tightly curved
+        membrane do not chain distant spots together.
 
     Returns
     -------
@@ -92,7 +97,7 @@ def check_mesh(
     holes, marks, fold = _problems(
         vertices, faces, max_hole_fraction, fold_degrees, crossing_rings
     )
-    return _group(vertices, faces, holes, marks, fold)
+    return _group(vertices, faces, holes, marks, fold, fold_rings)
 
 
 def _problems(
@@ -222,6 +227,7 @@ def _group(
     holes: list[MeshDefect],
     marks: dict[str, np.ndarray],
     fold: np.ndarray,
+    fold_rings: int,
 ) -> list[MeshDefect]:
     """Join bad vertices and folds into areas; holes on their rim join too."""
     from scipy.sparse import coo_matrix
@@ -233,6 +239,9 @@ def _group(
         bad |= mask
     if not bad.any():
         return holes
+    fold = fold & _mask(
+        n, get_ring_vertices(vertices, faces, np.flatnonzero(bad), fold_rings)
+    )
 
     near = _mask(n, get_ring_vertices(vertices, faces, np.flatnonzero(bad | fold), 1))
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
