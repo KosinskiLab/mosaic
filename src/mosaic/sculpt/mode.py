@@ -271,12 +271,8 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         self.AddObserver("LeftButtonPressEvent", self._on_left_button_down)
         self.AddObserver("LeftButtonReleaseEvent", self._on_left_button_up)
         self.AddObserver("MouseMoveEvent", self._on_mouse_move)
-        self.AddObserver("MiddleButtonPressEvent", self._swallow)
-        self.AddObserver("MiddleButtonReleaseEvent", self._swallow)
-        self.AddObserver("RightButtonPressEvent", self._swallow)
-        self.AddObserver("RightButtonReleaseEvent", self._swallow)
-        self.AddObserver("MouseWheelForwardEvent", self._swallow)
-        self.AddObserver("MouseWheelBackwardEvent", self._swallow)
+        self.AddObserver("RightButtonPressEvent", self._on_right_button_down)
+        self.AddObserver("RightButtonReleaseEvent", self._on_right_button_up)
 
     def cleanup(self):
         if self.controller is not None:
@@ -284,7 +280,13 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         self._bound_actor = None
         return None
 
-    def _swallow(self, obj: vtk.vtkInteractorStyle, event: str):
+    def _on_right_button_down(self, obj: vtk.vtkInteractorStyle, event: str):
+        self.FindPokedRenderer(*self._event_position())
+        self.StartRotate()
+        return None
+
+    def _on_right_button_up(self, obj: vtk.vtkInteractorStyle, event: str):
+        self.EndRotate()
         return None
 
     def remove_selected(self) -> None:
@@ -364,6 +366,10 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         return None
 
     def _on_mouse_move(self, obj: vtk.vtkInteractorStyle, event: str):
+        if self.GetState() != 0:
+            # Orbiting or panning: the camera owns the drag, not the brush.
+            self.OnMouseMove()
+            return None
         x, y = self._event_position()
         self._maybe_rebind(x, y)
         self.controller.handle_event(EventKind.MOUSE_MOVE, x, y)

@@ -545,7 +545,7 @@ class App(QMainWindow):
         self.cdata.models.remove_selection()
 
     def on_right_click(self, obj: vtk.vtkInteractorStyle, event: str):
-        if self.cdata.viewport._interaction_mode == "clip":
+        if self.cdata.viewport._interaction_mode in ("clip", "sculpt"):
             return None
 
         self.cdata.data.deselect()
