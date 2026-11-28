@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import vtk
 from operations.test_mesh_check import _icosphere, _split_sliver
+from qtpy.QtCore import QEvent, QObject, Signal
 
 from mosaic.geometry import Geometry
 from mosaic.meshing.defects.check import KINDS
@@ -200,3 +201,90 @@ def test_glow_fades_and_hides(qapp, shown_kinds, inline_tasks):
     QTest.qWait(300)
     assert card.highlight.defect is None
     assert card.geometry is geometry
+
+
+class _Viewport(QObject):
+    vtk_pre_render = Signal()
+
+    def __init__(self, panes):
+        super().__init__()
+        self.panes = panes
+        self._sculpt_controller = None
+
+    def render(self, **kwargs):
+        for pane in self.panes:
+            pane.data_list.update(pane._uuid_to_items())
+
+
+def _wired(geometry):
+    from unittest.mock import Mock
+
+    from mosaic.commands.session import Session
+    from mosaic.interactor import DataContainerInteractor
+    from mosaic.widgets.defect_card import connect_defect_card
+
+    pane = DataContainerInteractor(Session(quiet=True), role="models")
+    viewport = _Viewport([pane])
+    pane.attach_viewport(Mock(render=viewport.render))
+    pane.add(geometry)
+    geometry = pane.container.data[0]
+    pane.render()
+    highlight = DefectHighlight(vtk.vtkRenderer())
+    card = DefectCard(None, highlight, viewport.render, pane.container.get)
+    refresh = connect_defect_card(card, [pane], viewport)
+    return card, pane, viewport, geometry, refresh
+
+
+def test_sculpt_keeps_its_tool_and_strokes_the_fixed_mesh(
+    qapp, shown_kinds, inline_tasks
+):
+    from unittest.mock import MagicMock
+
+    from mosaic.sculpt.controller import (
+        Brush,
+        EventKind,
+        MeshHit,
+        SculptController,
+    )
+
+    card, pane, viewport, geometry, _ = _wired(_geometry(*_holed()))
+    controller = SculptController(Brush(radius=6.0))
+    controller.attach_geometry(geometry)
+    controller.set_tool("smooth")
+    viewport._sculpt_controller = controller
+    card.open(geometry)
+    _fix(card, inline_tasks)
+    target = controller.session.target
+    assert controller.session.tool == "smooth"
+    np.testing.assert_array_equal(target.fs, geometry.model.triangles)
+
+    before = target.vs.copy()
+    point = before[target.fs[0]].mean(axis=0)
+    controller._pick = MagicMock(
+        return_value=MeshHit(world_position=point, normal=point / np.linalg.norm(point))
+    )
+    controller.handle_event(EventKind.LMB_DOWN, 5, 5)
+    controller.handle_event(EventKind.MOUSE_MOVE, 6, 6)
+    controller.handle_event(EventKind.LMB_UP, 6, 6)
+    assert not np.allclose(controller.session.target.vs, before)
+
+
+def test_fix_repaints_the_list(qapp, shown_kinds, inline_tasks):
+    card, pane, viewport, geometry, _ = _wired(_geometry(*_holed()))
+    pane.data_list.resize(260, 200)
+    pane.data_list.show()
+    card.open(geometry)
+    qapp.processEvents()
+
+    class Paints(QObject):
+        count = 0
+
+        def eventFilter(self, obj, event):
+            self.count += event.type() == QEvent.Type.Paint
+            return False
+
+    paints = Paints()
+    pane.data_list.tree_widget.viewport().installEventFilter(paints)
+    _fix(card, inline_tasks)
+    qapp.processEvents()
+    assert paints.count > 0

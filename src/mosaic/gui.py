@@ -74,6 +74,7 @@ from .widgets import (
     UpdatePill,
     ViewerModes,
 )
+from .widgets.defect_card import DefectCard, connect_defect_card
 from .widgets.defect_highlight import DefectHighlight
 from .widgets.dock import CheckableMenu, style_popup, toggle_dock
 from .widgets.follow_window import follow_window
@@ -82,8 +83,6 @@ from .widgets.volume_viewer_hud import VolumeViewerHUD
 
 if TYPE_CHECKING:
     from .formats.tomogram_matching import LinkWriteResult
-    from .geometry import Geometry
-    from .meshing.defects.check import MeshDefect
     from .widgets.container_list import SessionListWidget
 
 # From v1.3.2 these are no longer configurable in favor of vtk recommended defaults
@@ -628,44 +627,6 @@ class App(QMainWindow):
         direction = getattr(self, "_camera_direction", True)
         return self.set_camera_view(view, not direction)
 
-    def _show_defect(self, geometry: "Geometry", defect: "MeshDefect"):
-        model = geometry.model
-        self._defect_source = (geometry, model)
-        self.defect_highlight.show(model.vertices, model.triangles, defect)
-        for interactor in (self.cdata.data, self.cdata.models):
-            interactor.data_list.set_active_defect(geometry)
-        self.cdata.models.render_vtk()
-
-    def _hide_defect(self):
-        self.defect_highlight.hide()
-        self._refresh_defects()
-
-    def _drop_stale_defect(self):
-        if self.defect_highlight.defect is None:
-            return None
-        geometry, model = self._defect_source
-        panes = (self.cdata.data, self.cdata.models)
-        present = any(g is geometry for p in panes for g in p.container.data)
-        if present and geometry.model is model:
-            return None
-        self.defect_highlight.hide()
-        for interactor in panes:
-            interactor.data_list.set_active_defect(None)
-        return None
-
-    def _refresh_defects(self) -> None:
-        from .meshing.defects.check import KINDS
-
-        shown = self.defect_highlight.defect
-        if shown is not None and not getattr(Settings.ui, KINDS[shown.kind].setting):
-            self.defect_highlight.hide()
-        for interactor in (self.cdata.data, self.cdata.models):
-            if self.defect_highlight.defect is None:
-                interactor.data_list.set_active_defect(None)
-            interactor.data_list.tree_widget.viewport().update()
-        self.cdata.models.render_vtk()
-        return None
-
     def _toggle_appearance_panel(self):
         panel = self.appearance_panel
         if panel.isVisible():
@@ -1144,19 +1105,25 @@ class App(QMainWindow):
         show_settings.triggered.connect(self.show_app_settings)
         preference_menu.addAction(show_settings)
 
-        self.defect_highlight = DefectHighlight(self.renderer)
-        for interactor in (self.cdata.data, self.cdata.models):
-            interactor.data_list.defect_requested.connect(self._show_defect)
-            interactor.data_list.defect_hidden.connect(self._hide_defect)
-        self.cdata.viewport.vtk_pre_render.connect(self._drop_stale_defect)
-        preference_menu.addMenu(build_mesh_check_menu(self, self._refresh_defects))
+        panes = (self.cdata.data, self.cdata.models)
+        self.defect_card = DefectCard(
+            self,
+            DefectHighlight(self.renderer),
+            self.cdata.viewport.render,
+            lambda uuid: next(
+                (g for p in panes if (g := p.container.get(uuid)) is not None), None
+            ),
+        )
+        self.defect_card.attach_to_viewport(self.vtk_widget)
+        refresh = connect_defect_card(self.defect_card, panes, self.cdata.viewport)
+        preference_menu.addMenu(build_mesh_check_menu(self, refresh))
 
         viewing_action = QAction(icon("ph.eye"), "Viewing Mode", self)
         viewing_action.setShortcut(QKeySequence(Qt.Key.Key_Escape))
         viewing_action.triggered.connect(
             lambda: self._transition_modes(ViewerModes.VIEWING)
         )
-        viewing_action.triggered.connect(self._hide_defect)
+        viewing_action.triggered.connect(self.defect_card.close_card)
 
         background_action = QAction(icon("ph.circle-half"), "Toggle Background", self)
         background_action.setShortcut(QKeySequence("D"))

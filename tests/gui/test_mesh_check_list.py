@@ -95,7 +95,7 @@ def test_large_mesh_is_not_checked_while_painting(qapp, all_kinds_shown, monkeyp
     assert launched == [big] and big._defects is None
 
 
-def test_choosing_a_defect_emits_it(qapp, all_kinds_shown):
+def test_pressing_the_icon_requests_the_card(qapp, all_kinds_shown):
     model = _holed_mesh()
     geometry = Geometry(points=model.vertices, model=model)
     geometry.change_representation("mesh")
@@ -104,46 +104,9 @@ def test_choosing_a_defect_emits_it(qapp, all_kinds_shown):
     widget.show()
     widget.tree_widget.addTopLevelItem(StyledTreeWidgetItem(geometry=geometry))
     received = []
-    widget.defect_requested.connect(lambda g, d: received.append((g, d)))
+    widget.defect_requested.connect(received.append)
     _press_icon(widget, row=0)
-    widget._defect_menu.actions()[0].trigger()
-    assert received == [(geometry, model.defects[0])]
-
-
-def test_active_row_offers_hide(qapp, all_kinds_shown):
-    model = _holed_mesh()
-    geometry = Geometry(points=model.vertices, model=model)
-    geometry.change_representation("mesh")
-    widget = ContainerTreeWidget()
-    widget.resize(260, 200)
-    widget.show()
-    widget.tree_widget.addTopLevelItem(StyledTreeWidgetItem(geometry=geometry))
-    hidden = []
-    widget.defect_hidden.connect(lambda: hidden.append(True))
-    widget.set_active_defect(geometry)
-    _press_icon(widget, row=0)
-    widget._defect_menu.actions()[0].trigger()
-    assert hidden == [True]
-
-
-def test_unticking_the_shown_kind_hides_the_highlight(qapp, all_kinds_shown):
-    from types import SimpleNamespace
-    from unittest.mock import Mock
-
-    import vtk
-
-    from mosaic.gui import App, build_mesh_check_menu
-    from mosaic.widgets.defect_highlight import DefectHighlight
-
-    model = _holed_mesh()
-    highlight = DefectHighlight(vtk.vtkRenderer())
-    highlight.show(model.vertices, model.triangles, model.defects[0])
-    app = SimpleNamespace(defect_highlight=highlight, cdata=Mock())
-    menu = build_mesh_check_menu(None, refresh=lambda: App._refresh_defects(app))
-    menu.actions()[0].trigger()
-    assert highlight.defect is None
-    assert Settings.ui.mesh_check_holes is False
-    assert shown_defects(model) == []
+    assert received == [geometry]
 
 
 def test_ticking_again_restores_without_rechecking(qapp, all_kinds_shown, monkeypatch):

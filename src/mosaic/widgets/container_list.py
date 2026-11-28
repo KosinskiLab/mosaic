@@ -179,8 +179,7 @@ class ContainerTreeWidget(QFrame):
     """Drop-in replacement for ContainerListWidget using QTreeWidget for grouping support."""
 
     structure_changed = Signal()
-    defect_requested = Signal(object, object)
-    defect_hidden = Signal()
+    defect_requested = Signal(object)
 
     def __init__(self, title: str | None = None, compact: bool = False):
         super().__init__()
@@ -215,7 +214,6 @@ class ContainerTreeWidget(QFrame):
             MetadataItemDelegate(self.tree_widget, compact=compact)
         )
         self._selection_indicator = SelectionIndicator(self.tree_widget)
-        self._defect_menu = None
         self.tree_widget.active_defect_geometry = None
         self.tree_widget.viewport().installEventFilter(_DefectIconClicks(self))
         _defect_notifier().checked.connect(self.tree_widget.viewport().update)
@@ -245,21 +243,6 @@ class ContainerTreeWidget(QFrame):
         """
         self.tree_widget.active_defect_geometry = geometry
         self.tree_widget.viewport().update()
-        return None
-
-    def _open_defect_menu(self, geometry: "Geometry", defects: list, rect: QRect):
-        menu = style_popup(QMenu(self.window()))
-        if self.tree_widget.active_defect_geometry is geometry:
-            menu.addAction("Hide").triggered.connect(self.defect_hidden.emit)
-            menu.addSeparator()
-        for defect in defects:
-            action = menu.addAction(_defect_label(defect))
-            action.triggered.connect(
-                lambda _=False, d=defect: self.defect_requested.emit(geometry, d)
-            )
-        viewport = self.tree_widget.viewport()
-        menu.popup(viewport.mapToGlobal(rect.bottomLeft() + QPoint(0, 4)))
-        self._defect_menu = menu
         return None
 
     def selected_items(self):
@@ -809,14 +792,8 @@ def shown_defects(model: object) -> list["MeshDefect"]:
     ]
 
 
-def _defect_label(defect: "MeshDefect") -> str:
-    from ..meshing.defects.check import KINDS
-
-    return KINDS[defect.kind].label
-
-
 class _DefectIconClicks(QObject):
-    """Opens the defect menu when the attention icon of a row is pressed."""
+    """Requests the defect card when the attention icon of a row is pressed."""
 
     def __init__(self, container: "ContainerTreeWidget"):
         super().__init__(container)
@@ -837,7 +814,7 @@ class _DefectIconClicks(QObject):
         )
         if not defects or not rect.adjusted(-4, -4, 4, 4).contains(pos):
             return False
-        self.container._open_defect_menu(geometry, defects, rect)
+        self.container.defect_requested.emit(geometry)
         return True
 
 

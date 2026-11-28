@@ -25,11 +25,14 @@ from .container_list import shown_defects
 from .viewport_hud import HUD_STYLE, ViewportHUD
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from ..geometry import Geometry
+    from ..interactor import DataContainerInteractor
     from ..meshing.defects.fix import FixResult
     from .defect_highlight import DefectHighlight
 
-__all__ = ["DefectCard"]
+__all__ = ["DefectCard", "connect_defect_card"]
 
 
 class DefectCard(ViewportHUD):
@@ -368,3 +371,56 @@ class DefectCard(ViewportHUD):
         self._set_status("Open")
         self._render()
         return None
+
+
+def connect_defect_card(
+    card: DefectCard, panes: "Sequence[DataContainerInteractor]", viewport: object
+) -> Callable[[], None]:
+    """Wire the card to the object lists, the viewport and sculpt.
+
+    Parameters
+    ----------
+    card : DefectCard
+        The card.
+    panes : sequence of DataContainerInteractor
+        Panes whose warning icons open the card.
+    viewport : ViewportInteractor
+        Viewport whose renders check the card for a replaced mesh and whose
+        sculpt controller takes over meshes the card fixed.
+
+    Returns
+    -------
+    callable
+        Refresh for the Mesh Check menu: re-reads the card and repaints the
+        lists.
+    """
+    lists = [pane.data_list for pane in panes]
+
+    def mark(geometry: "Geometry | None") -> None:
+        for data_list in lists:
+            data_list.set_active_defect(geometry)
+            data_list.tree_widget.viewport().update()
+        return None
+
+    def open_card(geometry: "Geometry") -> None:
+        card.open(geometry)
+        mark(geometry)
+        return None
+
+    def adopt(geometry: "Geometry") -> None:
+        controller = getattr(viewport, "_sculpt_controller", None)
+        if controller is not None:
+            controller.adopt_topology(geometry)
+        return None
+
+    def refresh() -> None:
+        card.refresh()
+        mark(card.geometry)
+        return None
+
+    for data_list in lists:
+        data_list.defect_requested.connect(open_card)
+    card.closed.connect(lambda: mark(None))
+    card.mesh_replaced.connect(adopt)
+    viewport.vtk_pre_render.connect(card.close_if_stale)
+    return refresh
