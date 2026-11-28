@@ -20,6 +20,7 @@ from mosaic.meshing.utils import _edge_lengths
 
 from .adapter import (
     PolyDataPointWriter,
+    push_topology_undo,
     read_geometry_arrays,
     swap_geometry_topology,
     sync_model_vertices,
@@ -652,34 +653,41 @@ class SculptController:
         return None
 
     def _push_patch_undo(self, geometry: "Geometry", record: "SnapshotRecord") -> None:
-        from ..undo import STACK
-
-        uuid = getattr(geometry, "uuid", None)
         # Capture the render trigger now; see _push_stroke_undo for why the
         # controller's live callback is unreliable once sculpt mode is gone.
         render = self._topology_callback or self._render_callback
 
-        def swap(vs: np.ndarray, fs: np.ndarray):
-            geom = self._resolve_live(uuid)
-            if geom is None:
-                return None
-            swap_geometry_topology(geom, vs, fs)
-            if self._geometry is geom:
-                # We are still the active mesh: keep the live session in sync and
-                # rebind the controller's writer to the freshly-rebuilt polydata.
-                if self.session is not None:
-                    self.session.target.replace_topology(vs, fs)
-                self._writer = PolyDataPointWriter(geom._data)
+        def on_swap(swapped: "Geometry") -> None:
+            self.adopt_topology(swapped)
             self._tint_active = False
             if render is not None:
                 render()
             return None
 
-        STACK.push_pair(
+        push_topology_undo(
             "Sculpt: patch",
-            undo=lambda: swap(record.before_vs, record.before_fs),
-            redo=lambda: swap(record.after_vs, record.after_fs),
+            getattr(geometry, "uuid", None),
+            (record.before_vs, record.before_fs),
+            (record.after_vs, record.after_fs),
+            self._resolve_live,
+            on_swap,
         )
+        return None
+
+    def adopt_topology(self, geometry: "Geometry") -> None:
+        """Take a new mesh of the sculpted geometry into the session.
+
+        Parameters
+        ----------
+        geometry : Geometry
+            Geometry whose mesh was replaced; ignored unless it is the one
+            being sculpted.
+        """
+        if self._geometry is not geometry:
+            return None
+        if self.session is not None:
+            self.session.target.replace_topology(*read_geometry_arrays(geometry))
+        self._writer = PolyDataPointWriter(geometry._data)
         return None
 
     def _request_render(self) -> None:

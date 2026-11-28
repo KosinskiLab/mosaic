@@ -5,6 +5,7 @@ Copyright (c) 2024-2026 European Molecular Biology Laboratory
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "PolyDataPointWriter",
+    "push_topology_undo",
     "read_geometry_arrays",
     "swap_geometry_topology",
     "sync_model_vertices",
@@ -102,3 +104,40 @@ def swap_geometry_topology(
     fs_arr = np.ascontiguousarray(fs, dtype=np.int64)
     new_mesh = TriangularMesh(to_open3d(vs_arr, fs_arr), repair=False)
     geometry.swap_data(points=vs_arr, faces=fs_arr, model=new_mesh)
+
+
+def push_topology_undo(
+    label: str,
+    uuid: str,
+    before: tuple[np.ndarray, np.ndarray],
+    after: tuple[np.ndarray, np.ndarray],
+    resolve: Callable[[str], "Geometry | None"],
+    on_swap: Callable[["Geometry"], object],
+) -> None:
+    """Push one undo step that swaps a geometry's mesh between two states.
+
+    Parameters
+    ----------
+    label : str
+        Name of the undo step.
+    uuid : str
+        Geometry to swap, looked up through ``resolve`` when undoing or redoing.
+    before, after : tuple of np.ndarray
+        Vertices and faces before and after the change.
+    resolve : callable
+        Returns the geometry currently holding a uuid, or None.
+    on_swap : callable
+        Called with the geometry after each swap.
+    """
+    from ..undo import STACK
+
+    def swap(vs: np.ndarray, fs: np.ndarray) -> None:
+        geometry = resolve(uuid)
+        if geometry is None:
+            return None
+        swap_geometry_topology(geometry, vs, fs)
+        on_swap(geometry)
+        return None
+
+    STACK.push_pair(label, undo=lambda: swap(*before), redo=lambda: swap(*after))
+    return None

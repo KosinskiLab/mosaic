@@ -9,7 +9,8 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from qtpy.QtCore import QPoint, QRect, QSize, Qt, Signal
+import numpy as np
+from qtpy.QtCore import QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, Signal
 from qtpy.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -19,11 +20,13 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from ..stylesheets import Colors
 from .container_list import shown_defects
 from .viewport_hud import HUD_STYLE, ViewportHUD
 
 if TYPE_CHECKING:
     from ..geometry import Geometry
+    from ..meshing.defects.fix import FixResult
     from .defect_highlight import DefectHighlight
 
 __all__ = ["DefectCard"]
@@ -45,6 +48,7 @@ class DefectCard(ViewportHUD):
     """
 
     closed = Signal()
+    mesh_replaced = Signal(object)
 
     def __init__(
         self,
@@ -60,7 +64,19 @@ class DefectCard(ViewportHUD):
         self._geometry = None
         self._model = None
         self._index = 0
+        self._fixed = False
         self.setStyleSheet(HUD_STYLE)
+
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.setInterval(1300)
+        self._fade = QVariantAnimation(self)
+        self._fade.setStartValue(0.55)
+        self._fade.setEndValue(0.0)
+        self._fade.setDuration(700)
+        self._hold.timeout.connect(self._fade.start)
+        self._fade.valueChanged.connect(self._set_glow)
+        self._fade.finished.connect(self._end_glow)
 
         column = QVBoxLayout(self)
         column.setContentsMargins(10, 6, 6, 8)
@@ -101,6 +117,7 @@ class DefectCard(ViewportHUD):
 
         self._prev.clicked.connect(lambda: self.step(-1))
         self._next.clicked.connect(lambda: self.step(1))
+        self._fix.clicked.connect(self.fix)
         close.clicked.connect(self.close_card)
         self.hide()
 
@@ -175,6 +192,9 @@ class DefectCard(ViewportHUD):
         entries = shown_defects(self._model)
         if not entries:
             return None
+        if self._fixed:
+            # The fixed entry is gone, so the current index already points on.
+            delta = min(delta, 0)
         self._index = (self._index + delta) % len(entries)
         self._show_current()
         return None
@@ -189,6 +209,7 @@ class DefectCard(ViewportHUD):
         """Hide the card and its highlight."""
         if self._geometry is None:
             return None
+        self._stop_glow()
         self._geometry = self._model = None
         self.highlight.hide()
         self.hide()
@@ -213,9 +234,118 @@ class DefectCard(ViewportHUD):
         self._status.setStyleSheet("")
         return None
 
+    def fix(self) -> None:
+        """Fix the shown defect in the background."""
+        from .. import parallel
+        from ..meshing.defects import fix
+        from ..meshing.defects.check import KINDS
+
+        entries = shown_defects(self._model)
+        if self._geometry is None or not entries:
+            return None
+        defect = entries[self._index]
+        geometry, model = self._geometry, self._model
+        label = KINDS[defect.kind].label
+        self._set_status("Fixing")
+        for button in (self._prev, self._next, self._fix):
+            button.setEnabled(False)
+        parallel.submit_task(
+            f"Fix {label} {geometry._meta.get('name', '')}".rstrip(),
+            fix.fix_defect,
+            lambda result: self._on_fixed(geometry, model, label, result),
+            model.vertices,
+            model.triangles,
+            defect,
+        )
+        return None
+
+    def _on_fixed(
+        self,
+        geometry: "Geometry",
+        model: object,
+        label: str,
+        result: "FixResult | None",
+    ) -> None:
+        from ..meshing.defects.check import MeshDefect
+        from ..sculpt.adapter import push_topology_undo, swap_geometry_topology
+
+        if self._geometry is not geometry or geometry.model is not model:
+            return None
+        if result is None:
+            self._show_current()
+            self._set_status("Could not fix", "warning")
+            return None
+
+        before = (model.vertices.copy(), model.triangles.copy())
+        swap_geometry_topology(geometry, result.vertices, result.faces)
+        self._model = geometry.model
+        # Construction may rewind faces; the check then no longer applies.
+        if np.array_equal(self._model.triangles, result.faces):
+            self._model._defects = result.defects
+        push_topology_undo(
+            f"Fix {label}",
+            geometry.uuid,
+            before,
+            (result.vertices, result.faces),
+            self._resolve,
+            self._on_swap,
+        )
+        self.mesh_replaced.emit(geometry)
+        self._render()
+
+        self._stop_glow()
+        self.highlight.show(
+            self._model.vertices,
+            self._model.triangles,
+            MeshDefect("fixed", result.changed),
+            color=Colors.SUCCESS,
+            aim=False,
+        )
+        self._fixed = True
+        self._set_status(
+            "Fixed" if result.outcome == "fixed" else "Improved", "success"
+        )
+        several = len(shown_defects(self._model)) > 0
+        self._prev.setEnabled(several)
+        self._next.setEnabled(several)
+        self._hold.start()
+        self._redraw()
+        return None
+
+    def _on_swap(self, geometry: "Geometry") -> None:
+        self.mesh_replaced.emit(geometry)
+        self.close_if_stale()
+        self._render()
+        return None
+
+    def _set_glow(self, opacity: float) -> None:
+        if self._fixed:
+            self.highlight.set_opacity(opacity)
+            self._redraw()
+        return None
+
+    def _end_glow(self) -> None:
+        if self._fixed:
+            self.highlight.hide()
+            self._redraw()
+        return None
+
+    def _stop_glow(self) -> None:
+        self._hold.stop()
+        self._fade.stop()
+        self._fixed = False
+        return None
+
+    def _redraw(self) -> None:
+        window = self.highlight.renderer.GetRenderWindow()
+        if window is not None:
+            window.Render()
+        return None
+
     def _show_current(self) -> None:
         from ..meshing.defects.check import KINDS
 
+        self._stop_glow()
         entries = shown_defects(self._model)
         several = len(entries) > 1
         self._prev.setEnabled(several)

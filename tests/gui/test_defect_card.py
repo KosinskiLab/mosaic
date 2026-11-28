@@ -110,3 +110,93 @@ def test_unticking_the_shown_kind_moves_on(qapp, shown_kinds):
     card.refresh()
     assert card.index == 0
     assert card.label == "Hole"
+
+
+@pytest.fixture
+def inline_tasks(monkeypatch):
+    from mosaic import parallel
+    from mosaic.undo import STACK
+
+    held = []
+    monkeypatch.setattr(
+        parallel,
+        "submit_task",
+        lambda name, func, callback, *args, **kwargs: held.append(
+            lambda: callback(func(*args, **kwargs))
+        ),
+    )
+    STACK.clear()
+    yield held
+    STACK.clear()
+
+
+def _fix(card, held):
+    card.fix()
+    held.pop()()
+
+
+def test_fix_replaces_the_mesh_and_reports_fixed(qapp, shown_kinds, inline_tasks):
+    from mosaic.widgets.container_list import shown_defects
+
+    geometry = _geometry(*_holed())
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix(card, inline_tasks)
+    assert card.status == "Fixed"
+    assert shown_defects(geometry.model) == []
+
+
+def test_fix_is_one_undo_step_that_restores_the_mesh(qapp, shown_kinds, inline_tasks):
+    from mosaic.undo import STACK
+
+    geometry = _geometry(*_holed())
+    vertices = geometry.model.vertices.copy()
+    triangles = geometry.model.triangles.copy()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix(card, inline_tasks)
+    STACK.undo()
+    np.testing.assert_array_equal(geometry.model.vertices, vertices)
+    np.testing.assert_array_equal(geometry.model.triangles, triangles)
+    assert card.geometry is None
+
+
+def test_late_result_for_a_changed_mesh_is_dropped(qapp, shown_kinds, inline_tasks):
+    geometry = _geometry(*_holed())
+    card, _ = _card([geometry])
+    card.open(geometry)
+    card.fix()
+    replacement = TriangularMesh(to_open3d(*_icosphere()), repair=False)
+    geometry.swap_data(
+        points=replacement.vertices, faces=replacement.triangles, model=replacement
+    )
+    inline_tasks.pop()()
+    assert geometry.model is replacement
+
+
+def test_could_not_fix_leaves_the_mesh(qapp, shown_kinds, inline_tasks, monkeypatch):
+    from mosaic.meshing.defects import fix
+
+    monkeypatch.setattr(fix, "fix_defect", lambda *args, **kwargs: None)
+    geometry = _geometry(*_holed())
+    model = geometry.model
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix(card, inline_tasks)
+    assert card.status == "Could not fix"
+    assert geometry.model is model
+
+
+def test_glow_fades_and_hides(qapp, shown_kinds, inline_tasks):
+    from qtpy.QtTest import QTest
+
+    geometry = _geometry(*_holed())
+    card, _ = _card([geometry])
+    card.open(geometry)
+    card._hold.setInterval(1)
+    card._fade.setDuration(1)
+    _fix(card, inline_tasks)
+    assert card.highlight.defect is not None
+    QTest.qWait(300)
+    assert card.highlight.defect is None
+    assert card.geometry is geometry
