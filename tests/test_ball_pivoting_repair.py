@@ -131,3 +131,36 @@ def test_orientation_keeps_vertex_indices():
     model = TriangularMesh(to_open3d(vs, fs[:, ::-1].copy()), repair=False)
     np.testing.assert_array_equal(model.vertices, vs)
     np.testing.assert_array_equal(np.sort(model.triangles, axis=1), np.sort(fs, axis=1))
+
+
+def test_clean_mesh_skips_the_costly_repairs(monkeypatch):
+    import igl
+    import open3d as o3d
+
+    from mosaic.parametrization import TriangularMesh
+
+    def refuse(*args, **kwargs):
+        raise AssertionError
+
+    monkeypatch.setattr(igl, "bfs_orient", refuse)
+    monkeypatch.setattr(o3d.geometry.TriangleMesh, "remove_non_manifold_edges", refuse)
+    vs, fs = _sphere()
+    TriangularMesh(to_open3d(vs, fs))
+
+
+def test_fin_is_still_removed_and_a_flipped_face_turned():
+    from mosaic.parametrization import TriangularMesh
+
+    vs, fs = _sphere()
+    fs = fs.copy()
+    fs[5] = fs[5, ::-1]
+    a, b = fs[40, :2]
+    vs = np.vstack([vs, (vs[a] + vs[b]) * 0.6])
+    fs = np.vstack([fs, [a, b, len(vs) - 1]])
+    model = TriangularMesh(to_open3d(vs, fs))
+    faces = np.asarray(model.triangles)
+    edges = np.sort(
+        np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), 1
+    )
+    assert np.unique(edges, axis=0, return_counts=True)[1].max() <= 2
+    assert _orientation_conflicts(faces) == 0

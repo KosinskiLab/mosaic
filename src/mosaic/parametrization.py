@@ -878,7 +878,8 @@ class TriangularMesh(Parametrization):
         # We make sure the mesh is clean here to avoid segfaults from
         # ill-defined meshes during curvature or distance computation
         if repair:
-            self.mesh.remove_non_manifold_edges()
+            if meshing.utils._nonmanifold_edges(np.asarray(self.mesh.triangles)):
+                self.mesh.remove_non_manifold_edges()
             self.mesh.remove_degenerate_triangles()
             self.mesh.remove_duplicated_triangles()
             self.mesh.remove_unreferenced_vertices()

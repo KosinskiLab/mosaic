@@ -121,6 +121,8 @@ def _orient_consistently(fs: np.ndarray) -> np.ndarray:
     if len(fs) == 0:
         # bfs_orient segfaults on a mesh without faces.
         return fs
+    if _orientation_conflicts(fs) == 0:
+        return fs
     oriented, comp = igl.bfs_orient(fs)
     # bfs_orient follows each component's first face, which may be the flipped one.
     reversed_faces = (oriented != fs).any(axis=1)

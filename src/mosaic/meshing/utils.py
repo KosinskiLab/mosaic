@@ -115,6 +115,17 @@ def _orientation_conflicts(faces: np.ndarray) -> int:
     return len(keys) - len(np.unique(keys))
 
 
+def _nonmanifold_edges(faces: np.ndarray) -> bool:
+    """Whether any edge is shared by more than two faces."""
+    if len(faces) == 0:
+        return False
+    edges = np.sort(
+        np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), 1
+    )
+    keys = edges[:, 0] * (int(faces.max()) + 1) + edges[:, 1]
+    return bool((np.unique(keys, return_counts=True)[1] > 2).any())
+
+
 def remesh(
     mesh: "open3d.geometry.TriangleMesh",
     target_edge_length: float | None = None,
