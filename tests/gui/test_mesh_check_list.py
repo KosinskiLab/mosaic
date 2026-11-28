@@ -122,3 +122,24 @@ def test_ticking_again_restores_without_rechecking(qapp, all_kinds_shown, monkey
     assert shown_defects(model) == []
     holes.trigger()
     assert shown_defects(model) == expected
+
+
+def test_large_mesh_is_checked_in_a_worker_job(qapp, all_kinds_shown, monkeypatch):
+    from mosaic import parallel
+
+    submitted = []
+    monkeypatch.setattr(
+        parallel,
+        "submit_task",
+        lambda name, func, callback, *args: submitted.append((func, callback, args)),
+    )
+    checked = []
+    container_list._defect_notifier().checked.connect(lambda: checked.append(1))
+    sphere = trimesh.creation.icosphere(subdivisions=6, radius=100)
+    vs, fs = np.asarray(sphere.vertices, float), np.asarray(sphere.faces)
+    model = TriangularMesh(to_open3d(vs, fs[1:]), repair=False)
+    assert shown_defects(model) == []
+    func, callback, args = submitted.pop()
+    callback(func(*args))
+    assert [d.kind for d in shown_defects(model)] == ["hole"]
+    assert checked == [1]

@@ -1,3 +1,4 @@
+import logging
 import os
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -44,6 +45,8 @@ from .dock import CheckableMenu, menu_pos_above, style_popup
 from .message_box import MosaicMessageBox
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from ..data import MosaicData
     from ..geometry import Geometry
     from ..meshing.defects.check import MeshDefect
@@ -746,30 +749,50 @@ def _defect_notifier() -> _DefectNotifier:
     return _notifier
 
 
+def _check_arrays(vertices: "np.ndarray", faces: "np.ndarray") -> list["MeshDefect"]:
+    """Check a mesh in a worker; a failure counts as nothing found."""
+    from ..meshing.defects.check import check_mesh
+
+    try:
+        return check_mesh(vertices, faces)
+    except Exception:
+        logging.getLogger(__name__).exception("Checking a mesh failed")
+        return []
+
+
 def _check_in_background(model: "TriangularMesh") -> None:
-    from qtpy.QtCore import QThreadPool
+    from .. import parallel
 
     if id(model) in _pending_checks:
         return None
     _pending_checks.add(id(model))
-    notifier = _defect_notifier()
 
-    def run():
-        _ = model.defects
+    def done(defects: list["MeshDefect"]) -> None:
         _pending_checks.discard(id(model))
-        notifier.checked.emit()
+        if model._defects is None:
+            model._defects = defects
+        _defect_notifier().checked.emit()
+        return None
 
-    QThreadPool.globalInstance().start(run)
+    # A worker process keeps the GUI responsive even where igl or Open3D hold
+    # the interpreter lock for seconds on large meshes.
+    parallel.submit_task(
+        "Check mesh", _check_arrays, done, model.vertices, model.triangles
+    )
     return None
 
 
-def shown_defects(model: object) -> list["MeshDefect"]:
+def shown_defects(model: object, background_faces: int = 25_000) -> list["MeshDefect"]:
     """Return the defects of ``model`` whose kind is shown.
 
     Parameters
     ----------
     model : object
         A geometry's model; anything but a triangle mesh has no defects.
+    background_faces : int, optional
+        Meshes with more faces are checked in a worker job and show nothing
+        until it reports back, by default 25,000 (about 0.1 s on the GUI
+        thread).
 
     Returns
     -------
@@ -781,8 +804,7 @@ def shown_defects(model: object) -> list["MeshDefect"]:
 
     if not isinstance(model, TriangularMesh):
         return []
-    # Checking a mesh this large would stall painting the list.
-    if model._defects is None and len(model.triangles) > 200_000:
+    if model._defects is None and len(model.triangles) > background_faces:
         _check_in_background(model)
         return []
     return [
