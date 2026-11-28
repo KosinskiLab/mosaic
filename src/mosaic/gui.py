@@ -1193,18 +1193,6 @@ class App(QMainWindow):
             lambda: self._transition_modes(ViewerModes.CURVE)
         )
 
-        mesh_delete_action = QAction(icon("ph.eraser"), "Delete Mesh Triangles", self)
-        mesh_delete_action.setShortcut(QKeySequence("Q"))
-        mesh_delete_action.triggered.connect(
-            lambda: self._transition_modes(ViewerModes.MESH_DELETE)
-        )
-
-        mesh_add_action = QAction(icon("ph.polygon"), "Add Mesh Triangles", self)
-        mesh_add_action.setShortcut(QKeySequence("Shift+Q"))
-        mesh_add_action.triggered.connect(
-            lambda: self._transition_modes(ViewerModes.MESH_ADD)
-        )
-
         interaction_target_menu = style_popup(QMenu("Interaction Target", self))
         target_group = QActionGroup(self)
         target_group.setExclusive(True)
@@ -1249,10 +1237,6 @@ class App(QMainWindow):
 
         interact_menu.addAction(drawing_action)
         interact_menu.addAction(curve_action)
-        interact_menu.addSeparator()
-
-        interact_menu.addAction(mesh_add_action)
-        interact_menu.addAction(mesh_delete_action)
         interact_menu.addSeparator()
 
         interact_menu.addAction(sculpt_action)

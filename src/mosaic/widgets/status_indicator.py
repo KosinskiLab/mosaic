@@ -50,8 +50,6 @@ class ViewerModes(enum.Enum):
     SELECTION = "Selection"
     DRAWING = "Drawing"
     PICKING = "Picking"
-    MESH_DELETE = "MeshEdit"
-    MESH_ADD = "MeshAdd"
     CURVE = "Curve"
     SCULPT = "Sculpt"
     CLIP = "Clip"
@@ -1045,8 +1043,6 @@ class CursorModeHandler:
             ViewerModes.SELECTION: Qt.CursorShape.CrossCursor,
             ViewerModes.DRAWING: Qt.CursorShape.PointingHandCursor,
             ViewerModes.PICKING: Qt.CursorShape.WhatsThisCursor,
-            ViewerModes.MESH_DELETE: Qt.CursorShape.ForbiddenCursor,
-            ViewerModes.MESH_ADD: Qt.CursorShape.PointingHandCursor,
             ViewerModes.CURVE: Qt.CursorShape.CrossCursor,
             # Sculpt enters in View tool (camera control); the brush cursor
             # is swapped in dynamically by ``SculptMode.set_tool`` when the

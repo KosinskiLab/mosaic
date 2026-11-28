@@ -257,19 +257,6 @@ class ViewportInteractor(QObject):
             style.SetDefaultRenderer(style.renderer)
             return None
 
-        if viewer_mode in (ViewerModes.MESH_ADD, ViewerModes.MESH_DELETE):
-            from mosaic.styles import MeshEditInteractorStyle
-
-            style = MeshEditInteractorStyle(
-                self.vtk_widget, self.data_pane, self.models_pane
-            )
-            if interactor is not None:
-                interactor.SetInteractorStyle(style)
-            style.SetDefaultRenderer(style.renderer)
-            if viewer_mode == ViewerModes.MESH_ADD:
-                style.toggle_add_face_mode()
-            return None
-
         if viewer_mode == ViewerModes.SCULPT:
             from mosaic.sculpt.controller import SculptController
             from mosaic.sculpt.mode import SculptMode
