@@ -12,7 +12,6 @@ from typing import NamedTuple
 import numpy as np
 
 from ..repair import get_ring_vertices
-from ..utils import to_open3d
 
 __all__ = ["KINDS", "Kind", "MeshDefect", "check_mesh"]
 
@@ -57,7 +56,6 @@ def check_mesh(
     faces: np.ndarray,
     max_hole_fraction: float = 0.15,
     fold_degrees: float = 120.0,
-    crossing_rings: int = 3,
     fold_rings: int = 2,
 ) -> list[MeshDefect]:
     """Find a mesh's badly shaped areas and holes.
@@ -75,10 +73,6 @@ def check_mesh(
         Neighbouring faces meeting at a smaller angle count as folded, by
         default 120. Healthy surface on the PR8-TS23 meshes meets at 171 to
         180 degrees.
-    crossing_rings : int, optional
-        Self-intersections are looked for within this many rings of folds,
-        twisted spots and non-manifold edges, by default 3. Testing every
-        face pair is quadratic.
     fold_rings : int, optional
         Folds join problems into one area only within this many rings of a
         problem, by default 2, so the natural folds of a tightly curved
@@ -94,9 +88,7 @@ def check_mesh(
     if len(faces) == 0:
         return []
     vertices = np.asarray(vertices, dtype=np.float64)
-    holes, marks, fold = _problems(
-        vertices, faces, max_hole_fraction, fold_degrees, crossing_rings
-    )
+    holes, marks, fold = _problems(vertices, faces, max_hole_fraction, fold_degrees)
     return _group(vertices, faces, holes, marks, fold, fold_rings)
 
 
@@ -105,7 +97,6 @@ def _problems(
     faces: np.ndarray,
     max_hole_fraction: float,
     fold_degrees: float,
-    crossing_rings: int,
 ) -> tuple[list[MeshDefect], dict[str, np.ndarray], np.ndarray]:
     """Return the holes, a vertex mask per bad kind, and the folded vertices."""
     import igl
@@ -173,23 +164,41 @@ def _problems(
     edges, angles = _interior_angles(vertices, faces)
     fold = _mask(n, edges[angles < fold_degrees].ravel())
 
-    # Tiny triangles are many on graded meshes and rarely cross anything.
-    suspect = fold.copy()
-    for kind, mask in marks.items():
-        if kind != "tiny":
-            suspect |= mask
-    if suspect.any():
-        near = _mask(
-            n,
-            get_ring_vertices(vertices, faces, np.flatnonzero(suspect), crossing_rings),
-        )
-        local = np.flatnonzero(near[faces].all(axis=1))
-        crossing = np.asarray(
-            to_open3d(vertices, faces[local]).get_self_intersecting_triangles()
-        )
-        if len(crossing):
-            marks["self"] = _mask(n, faces[local[crossing.ravel()]].ravel())
+    crossing = _crossing_vertices(vertices, faces)
+    if crossing.any():
+        marks["self"] = crossing
     return holes, marks, fold
+
+
+def _crossing_vertices(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Mark the vertices of triangles that pass through each other.
+
+    Every edge is cast as a ray; a hit strictly between its ends on a triangle
+    sharing neither end is a crossing. Open3D's spatial index keeps this near
+    linear, unlike testing every pair of triangles.
+    """
+    import open3d as o3d
+
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    # Open3D casts in float32; centring keeps the precision of large coordinates.
+    points = (vertices - vertices.mean(axis=0)).astype(np.float32)
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(
+        o3d.core.Tensor(points), o3d.core.Tensor(faces.astype(np.uint32))
+    )
+    start, end = points[edges[:, 0]], points[edges[:, 1]]
+    hits = scene.list_intersections(o3d.core.Tensor(np.hstack([start, end - start])))
+
+    ray = np.repeat(np.arange(len(edges)), np.diff(hits["ray_splits"].numpy()))
+    hit = faces[hits["primitive_ids"].numpy().astype(np.int64)]
+    t = hits["t_hit"].numpy()
+    shares_end = (hit == edges[ray, :1]).any(axis=1) | (hit == edges[ray, 1:]).any(
+        axis=1
+    )
+    crossing = (t > 1e-6) & (t < 1 - 1e-6) & ~shares_end
+    marked = np.concatenate([hit[crossing].ravel(), edges[ray[crossing]].ravel()])
+    return _mask(len(vertices), marked)
 
 
 def _interior_angles(

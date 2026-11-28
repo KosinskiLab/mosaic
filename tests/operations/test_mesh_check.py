@@ -157,16 +157,6 @@ def test_two_separate_tiny_spots_are_two_entries():
     assert [d.kind for d in check_mesh(vs, fs)] == ["tiny", "tiny"]
 
 
-def test_tiny_triangles_alone_skip_the_crossing_test(monkeypatch):
-    from mosaic.meshing.defects import check
-
-    def quadratic(*args, **kwargs):
-        raise AssertionError
-
-    monkeypatch.setattr(check, "to_open3d", quadratic)
-    assert [d.kind for d in check_mesh(*_split_sliver(*_icosphere(), 0))] == ["tiny"]
-
-
 def test_duplicate_vertices_do_not_warn():
     import warnings
 
@@ -180,11 +170,6 @@ def test_duplicate_vertices_do_not_warn():
         check_mesh(vs, fs)
 
 
-def test_fold_limit_decides_where_crossings_are_looked_for():
-    vs, fs = _crease()
-    assert [d.kind for d in check_mesh(vs, fs, fold_degrees=10.0)] == []
-
-
 def _fold_overs():
     from pathlib import Path
 
@@ -195,3 +180,23 @@ def _fold_overs():
 def test_fold_overs_far_apart_are_separate_entries():
     kinds = [d.kind for d in check_mesh(*_fold_overs())]
     assert kinds.count("self") == 2
+
+
+def _sheet(origin, u, v, n=5):
+    i, j = np.meshgrid(np.arange(n, dtype=float), np.arange(n, dtype=float))
+    vs = origin + i.ravel()[:, None] * u + j.ravel()[:, None] * v
+    fs = []
+    for r in range(n - 1):
+        for c in range(n - 1):
+            a, b, d, e = r * n + c, r * n + c + 1, (r + 1) * n + c, (r + 1) * n + c + 1
+            fs += [[a, b, e], [a, e, d]]
+    return vs, np.array(fs)
+
+
+def test_flat_sheets_crossing_each_other_are_found():
+    va, fa = _sheet(np.zeros(3), np.array([1.0, 0, 0]), np.array([0, 1.0, 0]))
+    vb, fb = _sheet(
+        np.array([2.1, 0.3, -2.1]), np.array([0, 0.9, 0]), np.array([0, 0, 1.05])
+    )
+    vs, fs = np.vstack([va, vb]), np.vstack([fa, fb + len(va)])
+    assert "self" in {d.kind for d in check_mesh(vs, fs)}
