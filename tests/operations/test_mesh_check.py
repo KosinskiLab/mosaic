@@ -155,3 +155,26 @@ def test_two_separate_tiny_spots_are_two_entries():
     vs, fs = _split_sliver(vs, fs, max(top, bottom))
     vs, fs = _split_sliver(vs, fs, min(top, bottom))
     assert [d.kind for d in check_mesh(vs, fs)] == ["tiny", "tiny"]
+
+
+def test_tiny_triangles_alone_skip_the_crossing_test(monkeypatch):
+    from mosaic.meshing.defects import check
+
+    def quadratic(*args, **kwargs):
+        raise AssertionError
+
+    monkeypatch.setattr(check, "to_open3d", quadratic)
+    assert [d.kind for d in check_mesh(*_split_sliver(*_icosphere(), 0))] == ["tiny"]
+
+
+def test_duplicate_vertices_do_not_warn():
+    import warnings
+
+    vs, fs = _icosphere()
+    a, b, c = fs[0]
+    vs = np.vstack([vs, vs[a]])
+    copy = len(vs) - 1
+    fs = np.vstack([fs, [[a, copy, b], [copy, a, c]]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        check_mesh(vs, fs)

@@ -38,7 +38,7 @@ KINDS = {
 # Healthy surface on the PR8-TS23 meshes meets at 171 to 180 degrees.
 _FOLD_DEGREES = 120.0
 # Testing every face pair is quadratic; crossings worth fixing sit next to
-# other bad shapes.
+# folds, twisted spots or non-manifold edges.
 _SELF_RINGS = 3
 
 
@@ -155,9 +155,11 @@ def _problems(
     edges, angles = _interior_angles(vertices, faces)
     fold = _mask(n, edges[angles < _FOLD_DEGREES].ravel())
 
+    # Tiny triangles are many on graded meshes and rarely cross anything.
     suspect = fold.copy()
-    for mask in marks.values():
-        suspect |= mask
+    for kind, mask in marks.items():
+        if kind != "tiny":
+            suspect |= mask
     if suspect.any():
         near = _mask(
             n, get_ring_vertices(vertices, faces, np.flatnonzero(suspect), _SELF_RINGS)
@@ -186,7 +188,8 @@ def _interior_angles(
     key, corners = key[order], corners[order]
     first = np.flatnonzero((key[1:] == key[:-1]).all(axis=1))
     a, b = vertices[corners[first, 0]], vertices[corners[first, 1]]
-    direction = (b - a) / np.linalg.norm(b - a, axis=1, keepdims=True)
+    length = np.linalg.norm(b - a, axis=1, keepdims=True)
+    direction = (b - a) / np.maximum(length, 1e-12)
 
     def across(points: np.ndarray) -> np.ndarray:
         v = points - a
