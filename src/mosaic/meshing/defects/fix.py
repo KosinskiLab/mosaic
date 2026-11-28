@@ -12,7 +12,7 @@ import numpy as np
 
 from ..repair import fill_loop, get_ring_vertices
 from ..utils import remove_faces
-from .check import MeshDefect, _group, _mask, _problems
+from .check import MeshDefect, _mask, check_mesh
 
 __all__ = ["FixResult", "fix_defect"]
 
@@ -47,7 +47,6 @@ def fix_defect(
     faces: np.ndarray,
     defect: MeshDefect,
     max_rings: int = 4,
-    max_hole_fraction: float = 0.15,
 ) -> FixResult | None:
     """Fix one problem of a mesh, topology before geometry.
 
@@ -67,8 +66,6 @@ def fix_defect(
         Entry of :py:func:`check_mesh` to fix.
     max_rings : int, optional
         Widest area around the problem, by default 4.
-    max_hole_fraction : float, optional
-        Hole size limit passed to the check, by default 0.15.
 
     Returns
     -------
@@ -80,7 +77,7 @@ def fix_defect(
     seed = np.asarray(defect.vertices, dtype=np.int64)
 
     around = _mask(len(vertices), get_ring_vertices(vertices, faces, seed, 1))
-    before, _ = _left(vertices, faces, around, max_hole_fraction)
+    before, _ = _left(vertices, faces, around)
 
     attempt, first = _cut_and_fill, 0 if defect.kind == "hole" else 1
     if defect.kind == "tiny":
@@ -94,7 +91,7 @@ def fix_defect(
             continue
         if not np.isfinite(new_vs).all():
             continue
-        left, found = _left(new_vs, new_fs, area, max_hole_fraction)
+        left, found = _left(new_vs, new_fs, area)
         if left == 0:
             return FixResult(new_vs, new_fs, np.flatnonzero(area), "fixed", found)
         attempts.append((left, new_vs, new_fs, np.flatnonzero(area), found))
@@ -179,10 +176,8 @@ def _remesh_around(
 
 
 def _left(
-    vertices: np.ndarray, faces: np.ndarray, area: np.ndarray, max_hole_fraction: float
+    vertices: np.ndarray, faces: np.ndarray, area: np.ndarray
 ) -> tuple[int, list[MeshDefect]]:
     """Count the problems in ``area`` and return the check of the mesh."""
-    if len(faces) == 0:
-        return 0, []
-    found = _group(vertices, faces, *_problems(vertices, faces, max_hole_fraction))
+    found = check_mesh(vertices, faces)
     return sum(bool(area[d.vertices].any()) for d in found), found

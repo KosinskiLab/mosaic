@@ -178,3 +178,8 @@ def test_duplicate_vertices_do_not_warn():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         check_mesh(vs, fs)
+
+
+def test_fold_limit_decides_where_crossings_are_looked_for():
+    vs, fs = _crease()
+    assert [d.kind for d in check_mesh(vs, fs, fold_degrees=10.0)] == []

@@ -35,9 +35,6 @@ KINDS = {
     "hole": Kind("Hole", "Holes", "mesh_check_holes"),
 }
 
-_FOLD_DEGREES = 120.0
-_SELF_RINGS = 3
-
 
 @dataclass(frozen=True, eq=False)
 class MeshDefect:
@@ -56,7 +53,11 @@ class MeshDefect:
 
 
 def check_mesh(
-    vertices: np.ndarray, faces: np.ndarray, max_hole_fraction: float = 0.15
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    max_hole_fraction: float = 0.15,
+    fold_degrees: float = 120.0,
+    crossing_rings: int = 3,
 ) -> list[MeshDefect]:
     """Find a mesh's badly shaped areas and holes.
 
@@ -69,6 +70,14 @@ def check_mesh(
     max_hole_fraction : float, optional
         A hole counts when its area is below this fraction of the area of
         the connected piece it borders. Larger openings are taken as intended.
+    fold_degrees : float, optional
+        Neighbouring faces meeting at a smaller angle count as folded, by
+        default 120. Healthy surface on the PR8-TS23 meshes meets at 171 to
+        180 degrees.
+    crossing_rings : int, optional
+        Self-intersections are looked for within this many rings of folds,
+        twisted spots and non-manifold edges, by default 3. Testing every
+        face pair is quadratic.
 
     Returns
     -------
@@ -80,11 +89,18 @@ def check_mesh(
     if len(faces) == 0:
         return []
     vertices = np.asarray(vertices, dtype=np.float64)
-    return _group(vertices, faces, *_problems(vertices, faces, max_hole_fraction))
+    holes, marks, fold = _problems(
+        vertices, faces, max_hole_fraction, fold_degrees, crossing_rings
+    )
+    return _group(vertices, faces, holes, marks, fold)
 
 
 def _problems(
-    vertices: np.ndarray, faces: np.ndarray, max_hole_fraction: float
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    max_hole_fraction: float,
+    fold_degrees: float,
+    crossing_rings: int,
 ) -> tuple[list[MeshDefect], dict[str, np.ndarray], np.ndarray]:
     """Return the holes, a vertex mask per bad kind, and the folded vertices."""
     import igl
@@ -150,7 +166,7 @@ def _problems(
         marks["tiny"] = _mask(n, faces[tiny].ravel())
 
     edges, angles = _interior_angles(vertices, faces)
-    fold = _mask(n, edges[angles < _FOLD_DEGREES].ravel())
+    fold = _mask(n, edges[angles < fold_degrees].ravel())
 
     # Tiny triangles are many on graded meshes and rarely cross anything.
     suspect = fold.copy()
@@ -159,7 +175,8 @@ def _problems(
             suspect |= mask
     if suspect.any():
         near = _mask(
-            n, get_ring_vertices(vertices, faces, np.flatnonzero(suspect), _SELF_RINGS)
+            n,
+            get_ring_vertices(vertices, faces, np.flatnonzero(suspect), crossing_rings),
         )
         local = np.flatnonzero(near[faces].all(axis=1))
         crossing = np.asarray(
