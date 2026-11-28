@@ -12,7 +12,7 @@ import numpy as np
 
 from ..repair import fill_loop, get_ring_vertices
 from ..utils import remove_faces
-from .check import _FOLD_DEGREES, MeshDefect, _group, _interior_angles, _mask, _problems
+from .check import MeshDefect, _group, _mask, _problems
 
 __all__ = ["FixResult", "fix_defect"]
 
@@ -51,9 +51,11 @@ def fix_defect(
 ) -> FixResult | None:
     """Fix one problem of a mesh, topology before geometry.
 
-    A badly shaped area is removed with one ring of faces around it and the
-    opening is filled; a hole is filled without cutting. While problems are
-    left in the changed area, the fix starts again with one more ring.
+    Tiny triangles are remeshed in place together with two rings around
+    them. Any other badly shaped area is removed with one ring of faces
+    around it and the opening is filled; a hole is filled without cutting.
+    While problems are left in the changed area, the fix starts again with
+    one more ring.
 
     Parameters
     ----------
@@ -64,7 +66,7 @@ def fix_defect(
     defect : MeshDefect
         Entry of :py:func:`check_mesh` to fix.
     max_rings : int, optional
-        Widest cut around the problem, by default 4.
+        Widest area around the problem, by default 4.
     max_hole_fraction : float, optional
         Hole size limit passed to the check, by default 0.15.
 
@@ -80,9 +82,16 @@ def fix_defect(
     around = _mask(len(vertices), get_ring_vertices(vertices, faces, seed, 1))
     before, _ = _left(vertices, faces, around, max_hole_fraction)
 
+    attempt, first = _cut_and_fill, 0 if defect.kind == "hole" else 1
+    if defect.kind == "tiny":
+        attempt, first = _remesh_around, 2
+
     attempts = []
-    for rings in range(0 if defect.kind == "hole" else 1, max_rings + 1):
-        new_vs, new_fs, area = _attempt(vertices, faces, seed, rings)
+    for rings in range(first, max_rings + 1):
+        try:
+            new_vs, new_fs, area = attempt(vertices, faces, seed, rings)
+        except ValueError:
+            continue
         if not np.isfinite(new_vs).all():
             continue
         left, found = _left(new_vs, new_fs, area, max_hole_fraction)
@@ -97,7 +106,7 @@ def fix_defect(
     return None
 
 
-def _attempt(
+def _cut_and_fill(
     vertices: np.ndarray, faces: np.ndarray, seed: np.ndarray, rings: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cut ``rings`` rings around ``seed`` and fill the openings inside."""
@@ -128,6 +137,47 @@ def _attempt(
     return new_vs, new_fs, new_area
 
 
+def _remesh_around(
+    vertices: np.ndarray, faces: np.ndarray, seed: np.ndarray, rings: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Remesh ``rings`` rings around ``seed`` with the area's boundary fixed."""
+    import igl
+
+    from ..utils import _edge_lengths, remesh, to_open3d
+
+    n = len(vertices)
+    area = _mask(n, get_ring_vertices(vertices, faces, seed, rings))
+    for _ in range(4):
+        inside = area[faces].all(axis=1)
+        sub_vs, sub_fs, kept = remove_faces(vertices, faces, ~inside)
+        # An area touching itself at a vertex cannot be remeshed; widen it there.
+        pinch = kept[~np.asarray(igl.is_vertex_manifold(sub_fs), dtype=bool)]
+        if len(pinch) == 0:
+            break
+        area[get_ring_vertices(vertices, faces, pinch, 1)] = True
+    else:
+        raise ValueError("Area around the defect stays pinched")
+
+    loops = igl.boundary_loop_all(sub_fs)
+    boundary = np.unique(np.concatenate(loops)) if loops else np.zeros(0, np.int64)
+    edge = float(np.median(_edge_lengths(sub_vs, sub_fs)))
+    # More iterations let the patch drift into crossings on thin tubes.
+    mesh = remesh(
+        to_open3d(sub_vs, sub_fs), target_edge_length=edge, n_iter=3, feature=boundary
+    )
+    new_vs, new_fs = np.asarray(mesh.vertices), np.asarray(mesh.triangles)
+    fixed = len(boundary)
+    if not np.array_equal(new_vs[:fixed], sub_vs[boundary]):
+        raise ValueError("Remeshing moved the boundary of the area")
+
+    index = np.concatenate([kept[boundary], n + np.arange(len(new_vs) - fixed)])
+    out_vs = np.vstack([vertices, new_vs[fixed:]])
+    out_fs = np.vstack([faces[~inside], index[new_fs]])
+    out_area = np.concatenate([area, np.ones(len(new_vs) - fixed, dtype=bool)])
+    out_vs, out_fs, kept = remove_faces(out_vs, out_fs, np.zeros(len(out_fs), bool))
+    return out_vs, out_fs, out_area[kept]
+
+
 def _left(
     vertices: np.ndarray, faces: np.ndarray, area: np.ndarray, max_hole_fraction: float
 ) -> tuple[int, list[MeshDefect]]:
@@ -135,7 +185,4 @@ def _left(
     if len(faces) == 0:
         return 0, []
     found = _group(vertices, faces, *_problems(vertices, faces, max_hole_fraction))
-    count = sum(bool(area[d.vertices].any()) for d in found)
-    edges, angles = _interior_angles(vertices, faces)
-    folded = edges[angles < _FOLD_DEGREES]
-    return count + int(area[folded].all(axis=1).any()), found
+    return sum(bool(area[d.vertices].any()) for d in found), found

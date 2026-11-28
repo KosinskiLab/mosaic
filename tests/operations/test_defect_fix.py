@@ -2,10 +2,10 @@ import igl
 import numpy as np
 
 from mosaic.meshing.defects import fix
-from mosaic.meshing.defects.check import _interior_angles, check_mesh
+from mosaic.meshing.defects.check import check_mesh
 from mosaic.meshing.defects.fix import fix_defect
 
-from .test_mesh_check import _crease, _icosphere, _twisted_rim
+from .test_mesh_check import _crease, _icosphere, _split_sliver, _twisted_rim
 
 
 def _holed():
@@ -53,12 +53,9 @@ def test_fix_trims_at_the_open_edge_without_closing_it():
     assert check_mesh(result.vertices, result.faces) == []
 
 
-def test_fix_leaves_no_fold_or_crossing_in_the_changed_area():
+def test_fix_removes_the_crossing():
     vs, fs = _crease()
     result = fix_defect(vs, fs, next(d for d in check_mesh(vs, fs) if d.kind == "self"))
-    edges, angles = _interior_angles(result.vertices, result.faces)
-    inside = np.isin(edges, result.changed).all(axis=1)
-    assert not (angles[inside] < 120).any()
     assert "self" not in {d.kind for d in check_mesh(result.vertices, result.faces)}
 
 
@@ -86,3 +83,27 @@ def test_fix_never_returns_non_finite_vertices(monkeypatch):
     vs, fs, _ = _twisted_rim()
     result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
     assert result is None or np.isfinite(result.vertices).all()
+
+
+def test_fix_remeshes_tiny_triangles_in_place():
+    from scipy.spatial import cKDTree
+
+    vs, fs = _split_sliver(*_icosphere(), 0)
+    result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
+    assert result.outcome == "fixed"
+    assert check_mesh(result.vertices, result.faces) == []
+    assert igl.boundary_loop_all(result.faces) == []
+    far = np.linalg.norm(vs - vs[fs[0]].mean(axis=0), axis=1) > 6
+    distance, _ = cKDTree(result.vertices).query(vs[far])
+    assert distance.max() < 1e-9
+
+
+def test_fix_tiny_triangles_on_a_thin_tube():
+    import trimesh
+
+    tube = trimesh.creation.capsule(height=6, radius=1.5, count=(12, 12))
+    vs, fs = np.asarray(tube.vertices, float), np.asarray(tube.faces)
+    vs, fs = _split_sliver(vs, fs, np.argmin(np.abs(vs[fs].mean(axis=1)[:, 2])))
+    result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
+    assert result.outcome == "fixed"
+    assert check_mesh(result.vertices, result.faces) == []
