@@ -207,11 +207,13 @@ class TestSessionHeader:
         texts = [a.text() for a in actions if not a.isSeparator()]
         assert texts == [
             "Link tomograms…",
+            "Add to sessions…",
             "Auto-save on switch",
             "Load tomogram on switch",
             "Clear all sessions",
         ]
         assert [a.isSeparator() for a in actions] == [
+            False,
             False,
             True,
             False,

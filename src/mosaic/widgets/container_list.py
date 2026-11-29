@@ -1036,6 +1036,9 @@ class _SessionHeader(QWidget):
 
         link = menu.addAction("Link tomograms…")
         link.triggered.connect(self._session_widget.link_tomograms_requested)
+
+        add = menu.addAction("Add to sessions…")
+        add.triggered.connect(self._session_widget.add_to_sessions_requested)
         menu.addSeparator()
 
         auto_save = menu.addAction("Auto-save on switch")
@@ -1130,6 +1133,7 @@ class SessionListWidget(QWidget):
     load_requested = Signal(str)
     session_path_changed = Signal(str, str)
     link_tomograms_requested = Signal()
+    add_to_sessions_requested = Signal()
 
     def __init__(self, cdata: "MosaicData", parent: QWidget | None = None):
         super().__init__(parent)

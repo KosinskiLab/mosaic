@@ -37,6 +37,7 @@ def _save(path, widget):
         cdata=SimpleNamespace(to_file=Mock(side_effect=session_save_path)),
         _on_session_path_changed=Mock(),
     )
+    fake._save_current_session = lambda: App._save_current_session(fake)
     if widget is not None:
         fake._session_list_widget = widget
     return fake, App.save_session(fake)

@@ -83,6 +83,7 @@ from .widgets.viewport_placeholder import ViewportPlaceholder, default_actions
 from .widgets.volume_viewer_hud import VolumeViewerHUD
 
 if TYPE_CHECKING:
+    from .dialogs.add_to_sessions import _AddResult
     from .formats.tomogram_matching import LinkWriteResult
     from .widgets.container_list import SessionListWidget
 
@@ -1288,6 +1289,9 @@ class App(QMainWindow):
             self._session_list_widget.link_tomograms_requested.connect(
                 self._open_link_tomograms
             )
+            self._session_list_widget.add_to_sessions_requested.connect(
+                self._open_add_to_sessions
+            )
 
         widget = self._session_list_widget
 
@@ -1339,6 +1343,74 @@ class App(QMainWindow):
         self.status_indicator.show_task(message, warning=warning)
         for path, error in result.errors.items():
             print(f"Link tomograms: {path}: {error}")
+        return None
+
+    def _open_add_to_sessions(self):
+        from .dialogs.add_to_sessions import AddToSessionsDialog, _add_to_sessions
+        from .parallel import submit_io_task
+
+        widget = self._session_list_widget
+        dialog = AddToSessionsDialog(widget.session_files, parent=self)
+        if not dialog.exec():
+            return None
+
+        plan = dialog.plan()
+        if not plan:
+            return None
+
+        options = dialog.options()
+        current = self._current_session_path
+        if current in plan:
+            self._import_into_current(plan.pop(current), options)
+
+        if plan:
+            submit_io_task(
+                "Add to sessions",
+                _add_to_sessions,
+                lambda result: self._apply_add_result(widget, result),
+                plan,
+                **options,
+            )
+        return None
+
+    def _import_into_current(self, files: list[str], options: dict):
+        """Import *files* into the open session and save it."""
+        cdata = self.cdata
+        scale = options["sampling_rate"]
+
+        if options["replace"]:
+            sources = {os.path.realpath(f) for f in files}
+            for interactor in (cdata.data, cdata.models):
+                stale = [
+                    g
+                    for g in interactor.container.data
+                    if g._meta.get("source") in sources
+                ]
+                interactor.remove(stale)
+
+        for filepath in files:
+            cdata.open_file(
+                filepath,
+                offset=options["offset"],
+                scale=scale,
+                sampling_rate=scale,
+            )
+
+        cdata.data.data_changed.emit()
+        cdata.models.data_changed.emit()
+        cdata.viewport.render()
+        self._save_current_session()
+        return None
+
+    def _apply_add_result(self, widget: "SessionListWidget", result: "_AddResult"):
+        widget.replace_paths(result.paths)
+        added = sum(result.added.values())
+        message = f"Added {added} files to {len(result.paths)} sessions"
+        if result.errors:
+            message += f", {len(result.errors)} failed"
+        self.status_indicator.show_task(message, warning=bool(result.errors))
+        for path, error in result.errors.items():
+            print(f"Add to sessions: {path}: {error}")
         return None
 
     def _on_session_path_changed(self, old: str, new: str):
@@ -1726,6 +1798,12 @@ class App(QMainWindow):
         if not confirm_session_overwrite(self, path):
             return -1
 
+        self._save_current_session()
+        return None
+
+    def _save_current_session(self):
+        """Write the open session to its path and update the session list."""
+        path = self._current_session_path
         written = self.cdata.to_file(path)
         self._current_session_path = written
         widget = getattr(self, "_session_list_widget", None)
