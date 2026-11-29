@@ -1,9 +1,6 @@
 """
-Headless session manager for the Mosaic scripting interface.
-
-:class:`Session` is the headless equivalent of :class:`~mosaic.data.MosaicData`,
-managing two :class:`~mosaic.container.DataContainer` instances (point clouds
-and fitted models) without Qt or VTK rendering dependencies.
+Headless session holding point clouds and fitted models for scripting, without
+Qt or VTK.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
@@ -11,17 +8,24 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 import os
-import pickle
 import warnings
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ..container import DataContainer
 from ..tree_state import TreeState, TreeStateData
 
-__all__ = ["Session"]
+if TYPE_CHECKING:
+    from ..geometry import Geometry
+    from ..swaps import GeometrySubset, GeometrySwap
+
+__all__ = ["Session", "StepFailed"]
 
 
 class _SessionTarget:
@@ -33,20 +37,40 @@ class _SessionTarget:
         The container this target wraps.
     """
 
-    def __init__(self, container):
+    def __init__(self, container: DataContainer):
         self.container = container
 
-    def add(self, geom, *args, **kwargs) -> None:
+    def add(self, geom: "Geometry", *args, **kwargs) -> None:
         """Add *geom* directly to the container (no palette colour assignment)."""
         self.container.add(geom)
         return None
 
-    def apply(self, changes, *, undo: bool) -> None:
+    def apply(
+        self, changes: "Sequence[GeometrySwap | GeometrySubset]", *, undo: bool
+    ) -> None:
         """Apply *changes* in the given direction without any rendering side-effects."""
         from ..swaps import apply_changes
 
         apply_changes(self, changes, undo=undo)
         return None
+
+
+class StepFailed(RuntimeError):
+    """An operation failed on one or more geometries in a strict session.
+
+    Parameters
+    ----------
+    step : str
+        Name of the operation.
+    failures : list of tuple of str
+        Geometry name and reason for each failed geometry.
+    """
+
+    def __init__(self, step: str, failures: list[tuple[str, str]]):
+        self.step = step
+        self.failures = failures
+        details = "; ".join(f"{name}: {reason}" for name, reason in failures)
+        super().__init__(f"{step} failed for {details}")
 
 
 class Session:
@@ -60,7 +84,7 @@ class Session:
         Container for fitted mesh/model geometries.
     """
 
-    def __init__(self, quiet: bool = False):
+    def __init__(self, quiet: bool = False, strict: bool = False):
         self._data = DataContainer()
         self._models = DataContainer(highlight_color=(0.2, 0.4, 0.8))
         self._data_tree = TreeStateData()
@@ -72,8 +96,9 @@ class Session:
         self._counter: int = 0
         self.metadata: dict = {}
         self.quiet: bool = quiet
+        self.strict: bool = strict
 
-    def _update_shape(self, data_shape, sampling) -> None:
+    def _update_shape(self, data_shape: ArrayLike, sampling: ArrayLike) -> None:
         """Extend the session bounding box to include *data_shape*."""
         data_shape = np.asarray(data_shape)
         physical = np.multiply(data_shape, sampling)
@@ -97,14 +122,14 @@ class Session:
                 ordered.add(id(g))
         return list(self._order)
 
-    def _owner(self, geometry):
+    def _owner(self, geometry: "Geometry"):
         """Return which container owns *geometry*."""
         for container in (self._data, self._models):
             if geometry in container.data:
                 return container
         return None
 
-    def _tree_for(self, container) -> TreeStateData:
+    def _tree_for(self, container: DataContainer) -> TreeStateData:
         """Return the tree state associated with *container*."""
         if container is self._models:
             return self._models_tree
@@ -171,11 +196,11 @@ class Session:
     def open(
         self,
         filepath: str,
-        offset=0,
-        scale=None,
-        sampling_rate=None,
-        persist=True,
-        segmentation=False,
+        offset: ArrayLike = 0,
+        scale: ArrayLike | None = None,
+        sampling_rate: ArrayLike | None = None,
+        persist: bool = True,
+        segmentation: bool = False,
         **kwargs,
     ) -> list[int]:
         """Load geometries from a file.
@@ -210,18 +235,31 @@ class Session:
         from ..formats.reader import is_volume_file
 
         if segmentation and is_volume_file(filepath):
-            return self._open_segmentation(filepath, sampling_rate, persist)
+            indices = self._open_segmentation(filepath, sampling_rate, persist)
+        else:
+            indices = self._open_generic(
+                filepath,
+                offset=offset,
+                scale=scale,
+                sampling_rate=sampling_rate,
+                persist=persist,
+                **kwargs,
+            )
 
-        return self._open_generic(
-            filepath,
-            offset=offset,
-            scale=scale,
-            sampling_rate=sampling_rate,
-            persist=persist,
-            **kwargs,
-        )
+        source = os.path.realpath(filepath)
+        for geom in self._last_results:
+            geom._meta["source"] = source
+            # Copies and merges inherit the meta but get a new uuid, which
+            # tells them apart from the import itself.
+            geom._meta["source_uuid"] = geom.uuid
+        return indices
 
-    def _open_segmentation(self, filepath, sampling_rate=None, persist=True):
+    def _open_segmentation(
+        self,
+        filepath: str,
+        sampling_rate: ArrayLike | None = None,
+        persist: bool = True,
+    ):
         """Open a volume as SegmentationGeometry from point clouds."""
         from ..formats import open_file
         from ..geometry import SegmentationGeometry
@@ -258,11 +296,11 @@ class Session:
 
     def _open_generic(
         self,
-        filepath,
-        offset=0,
-        scale=None,
-        sampling_rate=None,
-        persist=True,
+        filepath: str,
+        offset: ArrayLike = 0,
+        scale: ArrayLike | None = None,
+        sampling_rate: ArrayLike | None = None,
+        persist: bool = True,
         **kwargs,
     ):
         """Load geometries via the format parsers (generic path)."""
@@ -349,7 +387,7 @@ class Session:
             export_parameters["shape"] = self.metadata.get("shape")
         write_geometries(geometries, filepath, **export_parameters)
 
-    def save_session(self, filepath: str, sections: dict = None) -> None:
+    def save_session(self, filepath: str, sections: dict | None = None) -> str:
         """Save session state to *filepath*.
 
         Parameters
@@ -359,7 +397,11 @@ class Session:
         sections : dict, optional
             Extra sections to include in the file, mapping section names to
             ``(encoding, data)`` tuples (e.g. ``{"thumbnail": ("png", bytes)}``).
-            Ignored for ``.pickle`` files.
+
+        Returns
+        -------
+        str
+            Path written, with a ``.pickle`` extension replaced by ``.mosaic``.
         """
         state = {
             "metadata": self.metadata,
@@ -368,16 +410,19 @@ class Session:
             "_data_tree": self._data_tree,
             "_models_tree": self._models_tree,
         }
-        if filepath.endswith(".pickle"):
-            with open(filepath, "wb") as fh:
-                pickle.dump(state, fh, protocol=pickle.HIGHEST_PROTOCOL)
-        else:
-            from ..formats.session import write_session
+        from ..formats.session import session_save_path, write_session
 
-            merged = dict(self._file_sections)
-            if sections:
-                merged.update(sections)
-            write_session(filepath, state, sections=merged or None)
+        target = session_save_path(filepath)
+        if target != filepath:
+            warnings.warn(
+                f"Session files are saved as .mosaic; writing {target}", stacklevel=2
+            )
+
+        merged = dict(self._file_sections)
+        if sections:
+            merged.update(sections)
+        write_session(target, state, sections=merged or None)
+        return target
 
     def load_session(self, filepath: str, persist: bool = True) -> None:
         """Restore session state from a session file.
@@ -451,8 +496,16 @@ class Session:
         self._order = list(self._data.data) + list(self._models.data)
         self._last_results = self._all_geometries()
 
-    def _run_parallel(self, func, geometries, operation_name, **kwargs):
+    def _run_parallel(
+        self,
+        func: Callable,
+        geometries: "list[Geometry]",
+        operation_name: str,
+        **kwargs,
+    ):
         """Execute *func* on each geometry using a process pool.
+
+        Retry each job lost to a worker crash once in its own process pool.
 
         Parameters
         ----------
@@ -475,14 +528,16 @@ class Session:
         from ..parallel import _init_worker, _wrap_task
 
         workers = int(kwargs.pop("workers", 1))
-        pool = ProcessPoolExecutor(max_workers=workers, initializer=_init_worker)
-        futures = {
-            pool.submit(_wrap_task, func, None, g, **kwargs): i
-            for i, g in enumerate(geometries)
-        }
-
         results = [None] * len(geometries)
         errors = []
+        orphaned_indices = []
+
+        def record_result(idx: int, future: Future) -> None:
+            """Store a geometry result and forward its warnings."""
+            ret = future.result()
+            results[idx] = ret["result"]
+            if ret["warnings"]:
+                warnings.warn(f"#{idx}: {ret['warnings']}")
 
         from rich.progress import (
             BarColumn,
@@ -520,19 +575,45 @@ class Session:
         )
 
         with progress:
-            task = progress.add_task(operation_name, total=len(futures))
-            for future in as_completed(futures):
-                idx = futures[future]
+            task = progress.add_task(operation_name, total=len(geometries))
+            with ProcessPoolExecutor(
+                max_workers=workers, initializer=_init_worker
+            ) as pool:
+                futures = {}
+                for idx, geometry in enumerate(geometries):
+                    try:
+                        future = pool.submit(_wrap_task, func, None, geometry, **kwargs)
+                    except BrokenProcessPool:
+                        orphaned_indices.extend(range(idx, len(geometries)))
+                        break
+                    futures[future] = idx
+
+                for future in as_completed(futures):
+                    idx = futures[future]
+                    try:
+                        record_result(idx, future)
+                    except BrokenProcessPool:
+                        orphaned_indices.append(idx)
+                        continue
+                    except Exception as exc:
+                        errors.append((idx, exc))
+                    progress.advance(task)
+
+            for idx in sorted(orphaned_indices):
                 try:
-                    ret = future.result()
-                    results[idx] = ret["result"]
-                    if ret["warnings"]:
-                        warnings.warn(f"#{idx}: {ret['warnings']}")
+                    with ProcessPoolExecutor(
+                        max_workers=1, initializer=_init_worker
+                    ) as pool:
+                        future = pool.submit(
+                            _wrap_task, func, None, geometries[idx], **kwargs
+                        )
+                        record_result(idx, future)
+                except BrokenProcessPool:
+                    errors.append((idx, RuntimeError("Worker crashed.")))
                 except Exception as exc:
                     errors.append((idx, exc))
                 progress.advance(task)
 
-        pool.shutdown(wait=False)
         return results, errors
 
     def apply(self, operation_name: str, geometries: list, **kwargs) -> list:
@@ -571,6 +652,11 @@ class Session:
         from ..swaps import place
 
         results, errors = self._run_parallel(func, geometries, operation_name, **kwargs)
+        failures = [
+            (str(geometries[i]._meta.get("name", i)), str(exc)) for i, exc in errors
+        ]
+        if failures and self.strict:
+            raise StepFailed(operation_name, failures)
 
         created, data_geoms, model_geoms = [], [], []
         for result in results:
@@ -608,10 +694,10 @@ class Session:
                 )
             self._order.extend(created)
 
-        if errors:
-            msgs = [f"#{i}: {e}" for i, e in errors]
+        if failures:
+            msgs = [f"{name}: {reason}" for name, reason in failures]
             warnings.warn(
-                f"{len(errors)}/{len(geometries)} failed:\n  " + "\n  ".join(msgs)
+                f"{len(failures)}/{len(geometries)} failed:\n  " + "\n  ".join(msgs)
             )
 
         self._last_results = created
@@ -672,10 +758,10 @@ class Session:
         self,
         geometries: list,
         prop_name: str,
-        lower=None,
-        upper=None,
-        include=None,
-        exclude=None,
+        lower: float | None = None,
+        upper: float | None = None,
+        include: ArrayLike | None = None,
+        exclude: ArrayLike | None = None,
         **kwargs,
     ) -> tuple:
         """Filter geometries by property value range or membership.
@@ -715,12 +801,12 @@ class Session:
         """
         from ..properties import GeometryProperties
 
-        def _is_non_numeric(v):
+        def _is_non_numeric(v: ArrayLike):
             if isinstance(v, np.ndarray):
                 return v.dtype.kind in ("U", "S", "O")
             return isinstance(v, (str, bytes))
 
-        def _as_set_array(v):
+        def _as_set_array(v: ArrayLike):
             if isinstance(v, np.ndarray):
                 return np.atleast_1d(v)
             if isinstance(v, (list, tuple)):
@@ -808,7 +894,7 @@ class Session:
         self._last_results = kept_geoms
         return (kept, removed, level or "population")
 
-    def _geometry_name(self, geometry, index: int) -> str:
+    def _geometry_name(self, geometry: "Geometry", index: int) -> str:
         """Return the display name, falling back to GUI-style defaults."""
         name = geometry._meta.get("name")
         if name:
@@ -817,7 +903,7 @@ class Session:
             return f"Fit {index}"
         return f"Cluster {index}"
 
-    def _geometry_group(self, geometry) -> str:
+    def _geometry_group(self, geometry: "Geometry") -> str:
         """Return the group name a geometry belongs to, or empty string."""
         uuid = geometry.uuid
         for tree in (self._data_tree, self._models_tree):

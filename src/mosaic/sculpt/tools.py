@@ -11,7 +11,7 @@ import igl
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from mosaic.meshing.repair import _close_hole, fair_mesh, triangulation_refine_leipa
+from mosaic.meshing.repair import fill_loop
 
 __all__ = [
     "ActiveSet",
@@ -222,19 +222,11 @@ def patch_touched_loops(
     if best_loop is None:
         return None
 
-    out_fs = fs.copy()
-    n_orig = len(out_fs)
-    out_fs = _close_hole(vs, out_fs, np.asarray(best_loop, dtype=np.int64), fast=True)
-    if len(out_fs) == n_orig:
-        return None
-
-    hole_fids = np.arange(n_orig, len(out_fs))
-    new_vs, new_fs, _ = triangulation_refine_leipa(
-        vs, out_fs, hole_fids, density_factor
+    return fill_loop(
+        vs,
+        fs,
+        np.asarray(best_loop, dtype=np.int64),
+        density_factor=density_factor,
+        n_ring=n_ring,
+        smoothness=smoothness,
     )
-    new_vids = np.arange(len(vs), len(new_vs))
-    if len(new_vids) > 0:
-        new_vs = fair_mesh(
-            new_vs, new_fs, new_vids, smoothness=smoothness, n_ring=n_ring
-        )
-    return new_vs, new_fs

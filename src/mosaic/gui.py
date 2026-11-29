@@ -8,7 +8,9 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 
 import os
 import sys
+from collections.abc import Callable, Sequence
 from os.path import exists
+from typing import TYPE_CHECKING
 
 import numpy as np
 import vtk
@@ -21,10 +23,12 @@ from qtpy.QtCore import (
 from qtpy.QtGui import (
     QAction,
     QActionGroup,
+    QCloseEvent,
     QDragEnterEvent,
+    QDropEvent,
     QGuiApplication,
     QKeySequence,
-    QShortcut,
+    QResizeEvent,
 )
 from qtpy.QtWidgets import (
     QDialog,
@@ -49,9 +53,11 @@ from .data import MosaicData
 from .dialogs import ImportDataDialog
 from .icons import icon
 from .parallel import BackgroundTaskManager
+from .path_display import display_paths
 from .settings import Settings
 from .stylesheets import Colors
 from .tabs import DevelopmentTab, IntelligenceTab, ModelTab, SegmentationTab
+from .tomogram_link import TomogramLink
 from .undo import STACK
 from .widgets import (
     AxesWidget,
@@ -68,9 +74,18 @@ from .widgets import (
     UpdatePill,
     ViewerModes,
 )
-from .widgets.dock import toggle_dock
+from .widgets.container_list import _defect_notifier
+from .widgets.defect_card import DefectCard, connect_defect_card
+from .widgets.defect_highlight import DefectHighlight
+from .widgets.dock import CheckableMenu, style_popup, toggle_dock
+from .widgets.follow_window import follow_window
 from .widgets.viewport_placeholder import ViewportPlaceholder, default_actions
 from .widgets.volume_viewer_hud import VolumeViewerHUD
+
+if TYPE_CHECKING:
+    from .dialogs.add_to_sessions import _AddResult
+    from .formats.tomogram_matching import LinkWriteResult
+    from .widgets.container_list import SessionListWidget
 
 # From v1.3.2 these are no longer configurable in favor of vtk recommended defaults
 DEPTH_PEEL_OCCLUSION_RATIO = 0.1
@@ -113,6 +128,7 @@ class App(QMainWindow):
         self.cdata = MosaicData(self.vtk_widget)
         self.cdata.thumbnail_provider = self._capture_thumbnail
         self._current_session_path = None
+        self._locked_sessions = set()
 
         self.renderer = vtk.vtkRenderer()
         self.render_window = self.vtk_widget.GetRenderWindow()
@@ -147,7 +163,7 @@ class App(QMainWindow):
         for _index, (tab, name) in enumerate(self.tabs):
             self.tab_bar.addTab(name)
 
-        def on_tab_changed(tab_id):
+        def on_tab_changed(tab_id: int):
             self.tabs[tab_id][0].show_ribbon()
 
         self.tab_bar.currentChanged.connect(on_tab_changed)
@@ -222,7 +238,7 @@ class App(QMainWindow):
 
         self.setAcceptDrops(True)
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent):
         Settings.ui.window_geometry = self.saveGeometry()
         BackgroundTaskManager.instance()._shutdown()
 
@@ -252,7 +268,7 @@ class App(QMainWindow):
         else:
             event.ignore()
 
-    def dropEvent(self, event):
+    def dropEvent(self, event: QDropEvent):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
         paths = [u.toLocalFile() for u in urls if u.isLocalFile()]
         if not paths:
@@ -261,7 +277,7 @@ class App(QMainWindow):
         event.acceptProposedAction()
         self._handle_import(paths)
 
-    def _handle_import(self, file_paths):
+    def _handle_import(self, file_paths: Sequence[str]):
         from .formats.reader import is_volume_file
         from .formats.session import is_session_file
 
@@ -400,7 +416,7 @@ class App(QMainWindow):
             renderer.SetPass(self._screen_effect_pass(vtk.vtkEDLShading()))
 
     @staticmethod
-    def _screen_effect_pass(effect):
+    def _screen_effect_pass(effect: vtk.vtkRenderPass):
         """Wrap a screen-space effect pass in a full render sequence.
 
         Notes
@@ -509,11 +525,6 @@ class App(QMainWindow):
                     return
             btm._initialize()
 
-    def handle_escape_key(self, *args, **kwargs):
-        """Switch to viewing mode if not already in it."""
-        self._transition_modes(self.cursor_handler.current_mode)
-        self.interactor.SetInteractorStyle(vtk.vtkInteractorStyleTrackballCamera())
-
     def toggle_background(self):
         self._use_alt_background = not getattr(self, "_use_alt_background", False)
         current_color = self.renderer.GetBackground()
@@ -536,11 +547,14 @@ class App(QMainWindow):
         self.cdata.data.remove_selection()
         self.cdata.models.remove_selection()
 
-    def on_right_click(self, obj, event):
+    def on_right_click(self, obj: vtk.vtkInteractorStyle, event: str):
+        if self.cdata.viewport._interaction_mode in ("clip", "sculpt"):
+            return None
+
         self.cdata.data.deselect()
         self.cdata.models.deselect()
 
-    def _transition_modes(self, new_mode):
+    def _transition_modes(self, new_mode: ViewerModes):
         self.vtk_widget.setFocus()
         if self.cursor_handler.current_mode == new_mode:
             new_mode = ViewerModes.VIEWING
@@ -550,7 +564,12 @@ class App(QMainWindow):
         return self.cursor_handler.update_mode(new_mode)
 
     def set_camera_view(
-        self, view_key, aligned_direction=True, elevation=0, azimuth=0, pitch=0
+        self,
+        view_key: str,
+        aligned_direction: bool = True,
+        elevation: int = 0,
+        azimuth: int = 0,
+        pitch: int = 0,
     ):
         camera = self.renderer.GetActiveCamera()
         focal_point = camera.GetFocalPoint()
@@ -603,7 +622,7 @@ class App(QMainWindow):
         if hasattr(self, "camera_hud"):
             self.camera_hud.set_angles(elevation, azimuth, pitch)
 
-    def swap_camera_view_direction(self, view_key):
+    def swap_camera_view_direction(self, view_key: str):
         view = getattr(self, "_camera_view", None)
         if view is None:
             return -1
@@ -616,13 +635,17 @@ class App(QMainWindow):
         if panel.isVisible():
             panel.hide()
             return
-        m = panel._MARGIN
-        pos = self._tab_gear.mapToGlobal(self._tab_gear.rect().bottomRight())
-        panel.move(pos.x() - panel.width() + m, pos.y() + 4 - m)
+        self._place_appearance_panel()
         panel.show()
         panel.raise_()
 
-    def _on_theme_toggled(self, checked):
+    def _place_appearance_panel(self):
+        panel = self.appearance_panel
+        m = panel._MARGIN
+        pos = self._tab_gear.mapToGlobal(self._tab_gear.rect().bottomRight())
+        panel.move(pos.x() - panel.width() + m, pos.y() + 4 - m)
+
+    def _on_theme_toggled(self, checked: bool):
         from .stylesheets import Colors, switch_theme
 
         Settings.ui.theme_mode = "dark" if checked else "light"
@@ -673,12 +696,12 @@ class App(QMainWindow):
         """
         )
 
-    def resizeEvent(self, event):
+    def resizeEvent(self, event: QResizeEvent):
         super().resizeEvent(event)
         if sys.platform == "darwin" and hasattr(self, "tab_bar"):
             self.tab_bar.setGeometry(0, 0, self.width(), 38)
 
-    def changeEvent(self, event):
+    def changeEvent(self, event: QEvent):
         if event.type() == QEvent.Type.PaletteChange:
             self._update_style()
         super().changeEvent(event)
@@ -704,12 +727,15 @@ class App(QMainWindow):
         )
 
         self.status_indicator.connect_signals()
+        self.cdata.viewport.status_message.connect(self.status_indicator.show_task)
+        _defect_notifier().unchecked.connect(self.status_indicator.show_task)
 
         from .widgets.appsettings import AppSettingsPanel
 
         # Gear button is connected after tab bar creation in __init__
         self.appearance_panel = AppSettingsPanel(self)
         self.appearance_panel.settingsChanged.connect(self.apply_render_settings)
+        follow_window(self.appearance_panel, self._place_appearance_panel)
 
         self._setup_trajectory_player()
 
@@ -748,19 +774,10 @@ class App(QMainWindow):
 
         menu_bar = self.menuBar()
 
-        def _style_popup(m):
-            m.setWindowFlags(
-                m.windowFlags()
-                | Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.NoDropShadowWindowHint
-            )
-            m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-            return m
-
-        file_menu = _style_popup(menu_bar.addMenu("File"))
-        view_menu = _style_popup(menu_bar.addMenu("View"))
-        interact_menu = _style_popup(menu_bar.addMenu("Actions"))
-        preference_menu = _style_popup(menu_bar.addMenu("Preferences"))
+        file_menu = style_popup(menu_bar.addMenu("File"))
+        view_menu = style_popup(menu_bar.addMenu("View"))
+        interact_menu = style_popup(menu_bar.addMenu("Actions"))
+        preference_menu = style_popup(menu_bar.addMenu("Preferences"))
 
         new_session_action = QAction(icon("ph.folder-notch-open"), "Load Session", self)
         new_session_action.triggered.connect(self.load_session)
@@ -792,8 +809,9 @@ class App(QMainWindow):
         close_file_action.triggered.connect(lambda: self.close_session(True))
 
         self.recent_file_actions = []
-        self.recent_menu = _style_popup(QMenu("Recent Files", self))
+        self.recent_menu = style_popup(QMenu("Recent Files", self))
         self.recent_menu.setIcon(icon("ph.clock-counter-clockwise"))
+        self.recent_menu.setToolTipsVisible(True)
         for i in range(Settings.ui.max_recent_files):
             action = QAction(self)
             action.setVisible(False)
@@ -831,7 +849,7 @@ class App(QMainWindow):
         )
         clipboard_window_action.setShortcut("Ctrl+Shift+W")
 
-        axes_menu = _style_popup(QMenu("Axes", self))
+        axes_menu = style_popup(QMenu("Axes", self))
         axes_menu.setIcon(icon("ph.crosshair"))
         visible_action = QAction("Visible", self)
         visible_action.setCheckable(True)
@@ -887,7 +905,7 @@ class App(QMainWindow):
 
         show_camera_hud.triggered.connect(_toggle_camera_hud)
 
-        coloring_menu = _style_popup(QMenu("Coloring", self))
+        coloring_menu = style_popup(QMenu("Coloring", self))
         coloring_menu.setIcon(icon("ph.palette"))
         coloring_group = QActionGroup(self)
         coloring_group.setExclusive(True)
@@ -1045,7 +1063,7 @@ class App(QMainWindow):
         view_menu.addAction(self.trajectory_action)
         view_menu.addSeparator()
 
-        bbox_menu = _style_popup(QMenu("Bounding Boxes", self))
+        bbox_menu = style_popup(QMenu("Bounding Boxes", self))
         bbox_menu.setIcon(icon("ph.bounding-box"))
 
         self.computed_bbox = QAction("Dataset Bounds", self)
@@ -1062,7 +1080,7 @@ class App(QMainWindow):
             lambda checked: _handle_session_bounds(checked)
         )
 
-        def _handle_session_bounds(checked):
+        def _handle_session_bounds(checked: bool):
             self.bbox_manager.show_session_bounds(checked)
             if self.cdata.shape is None:
                 self.dataset_bbox.setChecked(False)
@@ -1091,9 +1109,26 @@ class App(QMainWindow):
         show_settings.triggered.connect(self.show_app_settings)
         preference_menu.addAction(show_settings)
 
+        panes = (self.cdata.data, self.cdata.models)
+        self.defect_card = DefectCard(
+            self,
+            DefectHighlight(self.renderer),
+            self.cdata.viewport.render,
+            lambda uuid: next(
+                (g for p in panes if (g := p.container.get(uuid)) is not None), None
+            ),
+            scene=lambda: [g for p in panes for g in p.container.data],
+        )
+        self.defect_card.attach_to_viewport(self.vtk_widget)
+        refresh = connect_defect_card(self.defect_card, panes, self.cdata.viewport)
+        preference_menu.addMenu(build_mesh_check_menu(self, refresh))
+
         viewing_action = QAction(icon("ph.eye"), "Viewing Mode", self)
         viewing_action.setShortcut(QKeySequence(Qt.Key.Key_Escape))
-        viewing_action.triggered.connect(self.handle_escape_key)
+        viewing_action.triggered.connect(
+            lambda: self._transition_modes(ViewerModes.VIEWING)
+        )
+        viewing_action.triggered.connect(self.defect_card.close_card)
 
         background_action = QAction(icon("ph.circle-half"), "Toggle Background", self)
         background_action.setShortcut(QKeySequence("D"))
@@ -1153,25 +1188,17 @@ class App(QMainWindow):
             lambda: self._transition_modes(ViewerModes.SCULPT)
         )
 
+        clip_action = QAction(icon("ph.scissors"), "Clip", self)
+        clip_action.setShortcut(QKeySequence("K"))
+        clip_action.triggered.connect(lambda: self._transition_modes(ViewerModes.CLIP))
+
         curve_action = QAction(icon("ph.path"), "Curve Drawing", self)
         curve_action.setShortcut(QKeySequence("Shift+A"))
         curve_action.triggered.connect(
             lambda: self._transition_modes(ViewerModes.CURVE)
         )
 
-        mesh_delete_action = QAction(icon("ph.eraser"), "Delete Mesh Triangles", self)
-        mesh_delete_action.setShortcut(QKeySequence("Q"))
-        mesh_delete_action.triggered.connect(
-            lambda: self._transition_modes(ViewerModes.MESH_DELETE)
-        )
-
-        mesh_add_action = QAction(icon("ph.polygon"), "Add Mesh Triangles", self)
-        mesh_add_action.setShortcut(QKeySequence("Shift+Q"))
-        mesh_add_action.triggered.connect(
-            lambda: self._transition_modes(ViewerModes.MESH_ADD)
-        )
-
-        interaction_target_menu = _style_popup(QMenu("Interaction Target", self))
+        interaction_target_menu = style_popup(QMenu("Interaction Target", self))
         target_group = QActionGroup(self)
         target_group.setExclusive(True)
         self.cluster_target_action = QAction("Clusters", self)
@@ -1217,11 +1244,8 @@ class App(QMainWindow):
         interact_menu.addAction(curve_action)
         interact_menu.addSeparator()
 
-        interact_menu.addAction(mesh_add_action)
-        interact_menu.addAction(mesh_delete_action)
-        interact_menu.addSeparator()
-
         interact_menu.addAction(sculpt_action)
+        interact_menu.addAction(clip_action)
 
     def open_batch_pipeline(self):
         """Open the PipelineBuilderDialog dialog."""
@@ -1260,6 +1284,15 @@ class App(QMainWindow):
         if not hasattr(self, "_session_list_widget"):
             self._session_list_widget = SessionListWidget(self.cdata)
             self._session_list_widget.load_requested.connect(self._load_session)
+            self._session_list_widget.session_path_changed.connect(
+                self._on_session_path_changed
+            )
+            self._session_list_widget.link_tomograms_requested.connect(
+                self._open_link_tomograms
+            )
+            self._session_list_widget.add_to_sessions_requested.connect(
+                self._open_add_to_sessions
+            )
 
         widget = self._session_list_widget
 
@@ -1271,6 +1304,172 @@ class App(QMainWindow):
             self.list_wrapper.add_widget("Sessions", widget)
             widget.activate()
             self.batch_navigator_action.setIcon(icon("ph.compass", role="primary"))
+
+    def _lock_sessions(self, widget: "SessionListWidget", paths: list[str]):
+        """Disable the session list and refuse loading *paths* while a job writes them."""
+        from .formats.session import session_save_path
+
+        self._locked_sessions = {
+            os.path.realpath(p)
+            for path in paths
+            for p in (path, session_save_path(path))
+        }
+        widget.setEnabled(False)
+        return None
+
+    def _unlock_sessions(self, widget: "SessionListWidget"):
+        """Release the sessions a job locked and enable the session list."""
+        self._locked_sessions = set()
+        widget.setEnabled(True)
+        return None
+
+    def _sessions_busy(self) -> bool:
+        """Warn and return True while a job is writing session files."""
+        if not self._locked_sessions:
+            return False
+        self.status_indicator.show_task(
+            "Sessions are being written, try again when it finishes", warning=True
+        )
+        return True
+
+    def _open_link_tomograms(self):
+        """Ask for the tomogram of each listed session and write the links."""
+        from .dialogs.link_tomograms import LinkTomogramsDialog
+        from .formats.tomogram_matching import write_tomogram_links
+        from .parallel import submit_io_task
+
+        if self._sessions_busy():
+            return None
+
+        widget = self._session_list_widget
+        dialog = LinkTomogramsDialog(widget.session_files, parent=self)
+        if not dialog.exec():
+            return None
+
+        changes = dialog.changes()
+        if not changes:
+            return None
+
+        self._lock_sessions(widget, list(changes))
+        try:
+            submit_io_task(
+                "Link tomograms",
+                write_tomogram_links,
+                lambda result: self._apply_link_result(widget, changes, result),
+                changes,
+            )
+        except Exception as exc:
+            self._unlock_sessions(widget)
+            self.status_indicator.show_task("Link tomograms failed", warning=True)
+            print(f"Link tomograms: {exc}")
+        return None
+
+    def _apply_link_result(
+        self,
+        widget: "SessionListWidget",
+        changes: dict[str, str | None],
+        result: "LinkWriteResult",
+    ):
+        from .formats.tomogram_matching import link_summary
+
+        self._unlock_sessions(widget)
+        current = self._current_session_path
+        widget.replace_paths(result.paths)
+        if current in changes and current not in result.errors:
+            self._tomogram_link.set(changes[current], load=True)
+
+        message, warning = link_summary(result, len(changes))
+        self.status_indicator.show_task(message, warning=warning)
+        for path, error in result.errors.items():
+            print(f"Link tomograms: {path}: {error}")
+        return None
+
+    def _open_add_to_sessions(self):
+        """Ask for the files to add to each listed session and import them."""
+        from .dialogs.add_to_sessions import (
+            AddToSessionsDialog,
+            _add_to_sessions,
+            _AddResult,
+            _colliding_targets,
+            _save_target,
+        )
+        from .parallel import submit_io_task
+
+        if self._sessions_busy():
+            return None
+
+        widget = self._session_list_widget
+        dialog = AddToSessionsDialog(widget.session_files, parent=self)
+        if not dialog.exec():
+            return None
+
+        plan = dialog.plan()
+        if not plan:
+            return None
+
+        errors = _colliding_targets(list(plan))
+        current = self._current_session_path
+        if current in plan and current not in errors:
+            try:
+                _save_target(current)
+                self._save_current_session()
+                # Saving writes a .pickle session as .mosaic; import into that.
+                plan[self._current_session_path] = plan.pop(current)
+            except Exception as exc:
+                errors[current] = f"saving failed: {exc}"
+        pending = {s: f for s, f in plan.items() if s not in errors}
+
+        def finish(result: "_AddResult"):
+            return self._apply_add_result(widget, plan, result, errors=errors)
+
+        self._lock_sessions(widget, list(pending))
+        try:
+            submit_io_task(
+                "Add to sessions",
+                _add_to_sessions,
+                finish,
+                pending,
+                **dialog.options(),
+            )
+        except Exception as exc:
+            return finish(_AddResult({}, {}, {s: str(exc) for s in pending}))
+        return None
+
+    def _apply_add_result(
+        self,
+        widget: "SessionListWidget",
+        plan: dict[str, list[str]],
+        result: "_AddResult",
+        errors: dict[str, str] | None = None,
+    ):
+        """Unlock the session list, reload the open session and report the run."""
+        from .dialogs.add_to_sessions import _add_totals
+
+        current = self._current_session_path
+        self._unlock_sessions(widget)
+        widget.replace_paths(result.paths)
+        if current in result.paths:
+            self._load_session(result.paths[current])
+
+        errors = {**(errors or {}), **result.errors}
+        files, sessions = _add_totals(plan, list(result.paths))
+        message = (
+            f"Added {files} file{'' if files == 1 else 's'} "
+            f"to {sessions} session{'' if sessions == 1 else 's'}"
+        )
+        if errors:
+            message += f", {len(errors)} failed"
+        self.status_indicator.show_task(message, warning=bool(errors))
+        for path, error in errors.items():
+            print(f"Add to sessions: {path}: {error}")
+        return None
+
+    def _on_session_path_changed(self, old: str, new: str):
+        if self._current_session_path == old:
+            self._current_session_path = new
+            self._add_file_to_recent(new)
+        self.status_indicator.show_task("Saved as ", path=new)
+        return None
 
     def open_czi_dialog(self):
         """Open the CZI CryoET Data Portal browser."""
@@ -1325,13 +1524,6 @@ class App(QMainWindow):
         # it connects/disconnects in activate()/deactivate().
         self.cdata.viewport.register_sculpt_hud(self.sculpt_palette)
 
-        # Escape returns to viewing mode from any non-viewing mode. Lives at
-        # the gui level so the sculpt shortcut filter doesn't need a back-ref.
-        escape_shortcut = QShortcut(QKeySequence("Escape"), self)
-        escape_shortcut.activated.connect(
-            lambda: self._transition_modes(ViewerModes.VIEWING)
-        )
-
     def _setup_volume_viewer(self):
         # HUD is a top-level translucent tool window that tracks the
         # viewport, it is NOT added to any layout. See
@@ -1340,6 +1532,14 @@ class App(QMainWindow):
             self.vtk_widget, legend=self.legend, parent=self
         )
         self.volume_viewer.attach_to_viewport(self.viewport_container)
+        self._tomogram_link = TomogramLink(
+            self._load_linked_tomogram,
+            lambda prefix, path, warning, persist: self.status_indicator.show_task(
+                prefix, path=path, warning=warning, persist=persist
+            ),
+            lambda: Settings.ui.load_linked_tomogram,
+            self.volume_viewer.track_path,
+        )
         self.cdata.register_session_hook(
             collect=lambda: (
                 {"volume_paths": self.volume_viewer.recent_paths}
@@ -1351,12 +1551,25 @@ class App(QMainWindow):
             ),
         )
 
-    def _load_volume_file(self, path: str) -> None:
-        """Show the volume dock if hidden and load *path* into the primary viewer."""
+        self.cdata.register_session_hook(
+            self._tomogram_link.collect, self._tomogram_link.restore
+        )
+
+    def _show_volume_viewer(self) -> None:
         if not self.volume_viewer.isVisible():
             self.volume_viewer.setVisible(True)
             self.volume_action._on = True
             self.volume_action.setIcon(icon("ph.cube", role="primary"))
+        return None
+
+    def _load_linked_tomogram(self, path: str) -> None:
+        self._show_volume_viewer()
+        self.volume_viewer.primary.load_volume(path)
+        return None
+
+    def _load_volume_file(self, path: str) -> None:
+        """Show the volume dock if hidden and load *path* into the primary viewer."""
+        self._show_volume_viewer()
         try:
             self.volume_viewer.primary.load_volume(path)
         except Exception as e:
@@ -1418,6 +1631,12 @@ class App(QMainWindow):
         self._toggle_appearance_panel()
 
     def _load_session(self, file_path: str):
+        if os.path.realpath(file_path) in self._locked_sessions:
+            self.status_indicator.show_task(
+                "Session is being added to, try again when it finishes", warning=True
+            )
+            return None
+
         self.close_session(render=False)
 
         try:
@@ -1451,7 +1670,7 @@ class App(QMainWindow):
             self,
             "Open Session",
             "",
-            "Session Files (*.pickle)",
+            "Session Files (*.mosaic *.pickle)",
         )
         if not file_path:
             return -1
@@ -1461,6 +1680,9 @@ class App(QMainWindow):
         if hasattr(self, "_session_list_widget"):
             self._session_list_widget.current_index = -1
             self._session_list_widget._update_highlight()
+
+        if self.cdata.viewport._interaction_mode == "clip":
+            self._transition_modes(ViewerModes.VIEWING)
 
         self.renderer.RemoveAllViewProps()
         self.volume_viewer.close()
@@ -1476,6 +1698,9 @@ class App(QMainWindow):
         if self.status_indicator.visible:
             self.status_indicator.show()
 
+        self._tomogram_link.set(None, load=False)
+        self.status_indicator.clear_persistent_task()
+        self.cdata.viewport.clip_cut.clear()
         self.cdata.reset()
         self.cdata.viewport.render(defer_render=True)
         self._current_session_path = None
@@ -1521,7 +1746,7 @@ class App(QMainWindow):
             file_parameters,
         )
 
-    def _on_files_read(self, results):
+    def _on_files_read(self, results: Sequence[tuple[str, Exception | None]]):
         """GUI-thread callback: surface errors, render, recentre camera."""
         from .formats.parser import NotASegmentationError
 
@@ -1621,26 +1846,66 @@ class App(QMainWindow):
             return None
 
     def save_session(self):
-        if self._current_session_path:
-            self.cdata.to_file(self._current_session_path)
+        path = self._current_session_path
+        if not path:
+            return self.save_session_as()
+
+        from .widgets.container_list import confirm_session_overwrite
+
+        if not confirm_session_overwrite(self, path):
+            return -1
+
+        self._save_current_session()
+        return None
+
+    def _refuse_locked(self, path: str) -> bool:
+        """Warn and return True if a job is writing the session file *path*."""
+        if os.path.realpath(path) not in self._locked_sessions:
+            return False
+        self.status_indicator.show_task(
+            "Session is being written, try again when it finishes", warning=True
+        )
+        return True
+
+    def _save_current_session(self):
+        """Write the open session to its path and update the session list."""
+        path = self._current_session_path
+        if self._refuse_locked(path):
             return None
-        return self.save_session_as()
+
+        written = self.cdata.to_file(path)
+        self._current_session_path = written
+        widget = getattr(self, "_session_list_widget", None)
+        if written != path:
+            if widget is not None:
+                widget.replace_paths({path: written})
+            else:
+                self._on_session_path_changed(path, written)
+        if widget is not None:
+            widget.mark_saved(written)
+        return None
 
     def save_session_as(self):
         file_dialog = QFileDialog()
-        file_dialog.setDefaultSuffix("pickle")
+        file_dialog.setDefaultSuffix("mosaic")
         file_path, _ = file_dialog.getSaveFileName(
             self,
             "Save File",
             self._current_session_path or "",
-            "Session Files (*.pickle)",
+            "Session Files (*.mosaic)",
         )
         if not file_path:
             return -1
 
-        if not file_path.lower().endswith(".pickle"):
-            file_path += ".pickle"
-        self.cdata.to_file(file_path)
+        from .formats.session import session_save_path
+
+        file_path = session_save_path(file_path)
+        if not file_path.lower().endswith(".mosaic"):
+            file_path += ".mosaic"
+        if self._refuse_locked(file_path):
+            return None
+
+        file_path = self.cdata.to_file(file_path)
         self._current_session_path = file_path
         self._add_file_to_recent(file_path)
 
@@ -1648,9 +1913,10 @@ class App(QMainWindow):
         Settings.ui.recent_files = [x for x in Settings.ui.recent_files if exists(x)]
 
         files_to_show = list(dict.fromkeys(Settings.ui.recent_files))
-        for i, file_path in enumerate(files_to_show):
-            text = f"&{i + 1} {os.path.basename(file_path)}"
-            self.recent_file_actions[i].setText(text)
+        labels = display_paths(files_to_show)
+        for i, (file_path, label) in enumerate(zip(files_to_show, labels)):
+            self.recent_file_actions[i].setText(f"&{i + 1} {label}")
+            self.recent_file_actions[i].setToolTip(file_path)
             self.recent_file_actions[i].setData(file_path)
             self.recent_file_actions[i].setVisible(True)
 
@@ -1659,7 +1925,7 @@ class App(QMainWindow):
 
         self.recent_menu.setEnabled(len(files_to_show) > 0)
 
-    def _add_file_to_recent(self, file_path):
+    def _add_file_to_recent(self, file_path: str):
         recent_files = [file_path] + [
             f for f in Settings.ui.recent_files if f != file_path
         ]
@@ -1709,7 +1975,43 @@ class App(QMainWindow):
         UpdateDialog(__version__, latest_version, has_changelog, parent=self).exec()
 
 
-def _read_files_worker(cdata, filenames, file_parameters):
+def build_mesh_check_menu(
+    parent: QWidget | None,
+    refresh: Callable[[], None],
+) -> CheckableMenu:
+    """Build the Preferences > Mesh Check submenu.
+
+    Parameters
+    ----------
+    parent : QWidget or None
+        Parent of the menu.
+    refresh : callable
+        Called after a kind is ticked or unticked.
+
+    Returns
+    -------
+    CheckableMenu
+        Menu with one checkable entry per defect kind.
+    """
+    from .meshing.defects.check import KINDS
+
+    menu = style_popup(CheckableMenu("Mesh Check", parent))
+    for kind in sorted(KINDS, key=lambda kind: kind != "hole"):
+        setting = KINDS[kind].setting
+        action = menu.addAction(KINDS[kind].plural)
+        action.setCheckable(True)
+        action.setChecked(getattr(Settings.ui, setting))
+
+        def toggled(checked: bool, setting: str = setting) -> None:
+            setattr(Settings.ui, setting, checked)
+            refresh()
+            return None
+
+        action.toggled.connect(toggled)
+    return menu
+
+
+def _read_files_worker(cdata: MosaicData, filenames: list[str], file_parameters: dict):
     """I/O worker: read each file into ``cdata`` and report progress.
 
     Parameters

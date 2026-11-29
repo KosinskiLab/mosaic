@@ -1,4 +1,5 @@
-from qtpy.QtCore import QSize, Qt
+from qtpy.QtCore import QPoint, QRect, QSize, Qt
+from qtpy.QtGui import QCloseEvent, QMouseEvent, QResizeEvent
 from qtpy.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -6,13 +7,65 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QScrollArea,
     QToolButton,
     QWidget,
 )
 
 
-def toggle_dock(dock, show):
+class CheckableMenu(QMenu):
+    """Menu that stays open when a checkable action is clicked."""
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        action = self.actionAt(event.position().toPoint())
+        if action is not None and action.isCheckable() and action.isEnabled():
+            action.trigger()
+            return None
+        return super().mouseReleaseEvent(event)
+
+
+def menu_pos_above(button_rect: QRect, menu_size: QSize) -> QPoint:
+    """Top-left for a menu whose bottom-left sits above a button's top-left.
+
+    Parameters
+    ----------
+    button_rect : QRect
+        Button rectangle in global coordinates.
+    menu_size : QSize
+        Size of the menu.
+
+    Returns
+    -------
+    QPoint
+        Global position of the menu's top-left corner.
+    """
+    return QPoint(button_rect.left(), button_rect.top() - menu_size.height())
+
+
+def style_popup(menu: QMenu):
+    """Give a menu the app's frameless, rounded popup look.
+
+    Parameters
+    ----------
+    menu : QMenu
+        Menu to style.
+
+    Returns
+    -------
+    QMenu
+        The same menu.
+    """
+    menu.setWindowFlags(
+        menu.windowFlags()
+        | Qt.WindowType.FramelessWindowHint
+        | Qt.WindowType.NoDropShadowWindowHint
+    )
+    menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    return menu
+
+
+def toggle_dock(dock: QDockWidget, show: bool):
     """Show or hide a QDockWidget.
 
     Parameters
@@ -26,7 +79,7 @@ def toggle_dock(dock, show):
 
 
 class _DockTitleBar(QWidget):
-    def __init__(self, dock):
+    def __init__(self, dock: QDockWidget):
         super().__init__(dock)
         self._dock = dock
         self._setup_ui()
@@ -60,7 +113,7 @@ class _DockTitleBar(QWidget):
         self.setFixedHeight(24)
         self._on_theme_changed()
 
-    def _on_floating_changed(self, floating):
+    def _on_floating_changed(self, floating: bool):
         from ..icons import icon
 
         if floating:
@@ -88,12 +141,12 @@ class VerticalScrollArea(QScrollArea):
                 return QSize(width, min(child_hint.height(), 600))
         return QSize(400, 350)
 
-    def resizeEvent(self, event):
+    def resizeEvent(self, event: QResizeEvent):
         if self.widget():
             self.widget().setFixedWidth(self.viewport().width())
         super().resizeEvent(event)
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str):
         widget = self.widget()
         if widget is not None and hasattr(widget, name):
             return getattr(widget, name)
@@ -103,11 +156,11 @@ class VerticalScrollArea(QScrollArea):
 
 
 def create_or_toggle_dock(
-    instance,
-    dock_attr_name,
-    dialog_widget,
-    dock_area=Qt.RightDockWidgetArea,
-    scroll=True,
+    instance: object,
+    dock_attr_name: str,
+    dialog_widget: QWidget | None,
+    dock_area: Qt.DockWidgetArea = Qt.RightDockWidgetArea,
+    scroll: bool = True,
 ):
     """
     Helper method to create or toggle a docked dialog.
@@ -144,7 +197,7 @@ def create_or_toggle_dock(
         return None
 
     class ClosableDockWidget(QDockWidget):
-        def closeEvent(self, event):
+        def closeEvent(self, event: QCloseEvent):
             _exit()
             super().closeEvent(event)
 

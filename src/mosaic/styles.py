@@ -6,296 +6,28 @@ Copyright (c) 2024-2026 European Molecular Biology Laboratory
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
 import numpy as np
 import vtk
-from vtkmodules.util import numpy_support
 
 from mosaic.viewport import hardware_picking
 
+if TYPE_CHECKING:
+    from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
-class MeshEditInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
-    def __init__(self, vtk_widget, data_pane, models_pane):
-        super().__init__()
-        self.vtk_widget = vtk_widget
-        self.data_pane = data_pane
-        self.models_pane = models_pane
-        self.renderer = vtk_widget.GetRenderWindow().GetRenderers().GetFirstRenderer()
-
-        self.selected_actor = vtk.vtkActor()
-        self.cell_picker = vtk.vtkCellPicker()
-        self.point_picker = vtk.vtkPointPicker()
-        self.selected_mapper = vtk.vtkDataSetMapper()
-
-        self.is_dragging = False
-        self.selected_faces = []
-        self.selected_points = []
-        self.add_face_mode = False
-        self.current_selection = None
-        self.last_picked_actor = None
-
-        self.AddObserver("KeyPressEvent", self.on_key_press)
-        self.AddObserver("MouseMoveEvent", self.on_mouse_move)
-        self.AddObserver("LeftButtonPressEvent", self.on_left_button_down)
-        self.AddObserver("LeftButtonReleaseEvent", self.on_left_button_up)
-
-    def cleanup(self):
-        self.is_dragging = False
-        self.clear_point_selection()
-        self.clear_face_selection()
-
-        if self.selected_actor is not None:
-            self.renderer.RemoveActor(self.selected_actor)
-        return self.models_pane.render_vtk()
-
-    def clear_face_selection(self):
-        self.selected_faces = []
-        self.current_selection = None
-        self.last_picked_actor = None
-
-    def clear_point_selection(self):
-        return self.selected_points.clear()
-
-    def toggle_add_face_mode(self):
-        self.add_face_mode = not self.add_face_mode
-        if not self.add_face_mode:
-            self.clear_point_selection()
-
-    def on_left_button_down(self, obj, event):
-        if self.add_face_mode:
-            self.handle_point_selection()
-        else:
-            self.clear_face_selection()
-            self.handle_face_selection()
-            self.is_dragging = True
-
-        if not self.is_dragging:
-            self.OnLeftButtonDown()
-
-    def on_left_button_up(self, obj, event):
-        self.is_dragging = False
-        self.OnLeftButtonUp()
-
-    def on_mouse_move(self, obj, event):
-        if self.is_dragging:
-            return self.handle_face_selection()
-        self.OnMouseMove()
-
-    def _get_actor_index(self, actor, container="model"):
-        # We use this order to promote extending existing meshes
-        data = self.models_pane.container
-        if container == "cluster":
-            data = self.data_pane.container
-
-        try:
-            return data.get_actors().index(actor)
-        except ValueError:
-            return None
-
-    def _get_geometry_from_actor(self, actor):
-        if (index := self._get_actor_index(actor, "model")) is not None:
-            return self.models_pane.container.get(index)
-        if (index := self._get_actor_index(actor, "cluster")) is not None:
-            return self.data_pane.container.get(index)
-        return None
-
-    def _highlight_selected_points(self):
-        if len(self.selected_points) == 0:
-            return None
-
-        # Collect all point IDs per geometry to call color_points once per geometry
-        geometry_points = {}
-        for geometry, point_id in self.selected_points:
-            if geometry not in geometry_points:
-                geometry_points[geometry] = []
-            geometry_points[geometry].append(point_id)
-
-        for geometry, point_ids in geometry_points.items():
-            geometry.color_points(
-                point_ids, geometry._appearance.get("highlight_color", (0.8, 0.2, 0.2))
-            )
-
-        self.vtk_widget.GetRenderWindow().Render()
-
-    def handle_point_selection(self):
-        click_pos = self.GetInteractor().GetEventPosition()
-        self.point_picker.Pick(click_pos[0], click_pos[1], 0, self.renderer)
-
-        point_id = self.point_picker.GetPointId()
-        if point_id == -1:
-            return None
-
-        picked_actor = self.point_picker.GetActor()
-        if (geometry := self._get_geometry_from_actor(picked_actor)) is None:
-            return None
-
-        if point_id > geometry.points.shape[0]:
-            return None
-
-        self.selected_points.append((geometry, point_id))
-        self._highlight_selected_points()
-
-        if len(self.selected_points) == 3:
-            self.create_new_face()
-            self.clear_point_selection()
-
-    def handle_face_selection(self):
-        click_pos = self.GetInteractor().GetEventPosition()
-
-        self.cell_picker.Pick(click_pos[0], click_pos[1], 0, self.renderer)
-        cell_id = self.cell_picker.GetCellId()
-
-        if cell_id == -1:
-            return None
-
-        picked_actor = self.cell_picker.GetActor()
-        if (geometry := self._get_geometry_from_actor(picked_actor)) is None:
-            return None
-
-        selection = {"geometry": geometry, "cell_id": cell_id}
-        if self.last_picked_actor != picked_actor:
-            self.last_picked_actor = picked_actor
-        if selection not in self.selected_faces:
-            self.selected_faces.append(selection)
-            self.current_selection = selection
-
-        self.highlight_selected_faces()
-
-    def create_new_face(self):
-        from .geometry import Geometry
-        from .meshing import merge_meshes, to_open3d
-        from .parametrization import TriangularMesh
-
-        sampling, appearance, points, geoms = 1, {}, [], []
-        for geometry, point_id in self.selected_points:
-            points.append(geometry.points[point_id].copy())
-
-            sampling = np.maximum(sampling, geometry.sampling_rate)
-            if isinstance((fit := geometry.model), TriangularMesh):
-                if geometry not in geoms:
-                    geoms.append(geometry)
-                appearance.update(geometry._appearance.copy())
-
-        vertices = np.concatenate(points).reshape(-1, 3)
-        faces = np.arange(vertices.size // 3).reshape(-1, 3)
-
-        meshes = [*[x.model.mesh for x in geoms], to_open3d(vertices, faces)]
-        vertices, faces, _ = merge_meshes(
-            vertices=[np.asarray(x.vertices) for x in meshes],
-            faces=[np.asarray(x.triangles) for x in meshes],
-        )
-
-        self.models_pane.container.remove(geoms)
-        fit = TriangularMesh(to_open3d(vertices, faces), repair=False)
-        index = self.models_pane.add(Geometry(model=fit, sampling_rate=sampling))
-        if (geometry := self.models_pane.container.get(index)) is not None:
-            geometry.change_representation("mesh")
-            geometry.set_appearance(**appearance)
-        return self.models_pane.render()
-
-    def highlight_selected_faces(self):
-        if not self.selected_faces:
-            return
-
-        ids = vtk.vtkIdTypeArray()
-        ids.SetNumberOfComponents(1)
-
-        for selection in self.selected_faces:
-            ids.InsertNextValue(selection["cell_id"])
-
-        selection_node = vtk.vtkSelectionNode()
-        selection_node.SetFieldType(vtk.vtkSelectionNode.CELL)
-        selection_node.SetContentType(vtk.vtkSelectionNode.INDICES)
-        selection_node.SetSelectionList(ids)
-
-        selection = vtk.vtkSelection()
-        selection.AddNode(selection_node)
-
-        # Use the geometry from the last selected face
-        geometry = self.selected_faces[-1]["geometry"]
-
-        extract_selection = vtk.vtkExtractSelection()
-        extract_selection.SetInputData(0, geometry._data)
-        extract_selection.SetInputData(1, selection)
-        extract_selection.Update()
-
-        selected = vtk.vtkUnstructuredGrid()
-        selected.ShallowCopy(extract_selection.GetOutput())
-
-        self.selected_mapper.SetInputData(selected)
-        self.selected_mapper.SetScalarVisibility(False)
-        self.selected_mapper.SetResolveCoincidentTopology(True)
-        self.selected_mapper.SetRelativeCoincidentTopologyLineOffsetParameters(0, -1)
-        self.selected_mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0, -1)
-        self.selected_mapper.SetRelativeCoincidentTopologyPointOffsetParameter(0)
-
-        self.selected_actor.SetMapper(self.selected_mapper)
-        self.selected_actor.ForceOpaqueOn()
-        self.selected_actor.SetPickable(False)
-
-        prop = self.selected_actor.GetProperty()
-        prop.SetOpacity(0.3)
-        prop.SetAmbient(1.0)
-        prop.SetDiffuse(0.0)
-        prop.SetLineWidth(2)
-        prop.EdgeVisibilityOn()
-        prop.SetColor(0.388, 0.400, 0.945)
-
-        self.renderer.AddActor(self.selected_actor)
-        self.vtk_widget.GetRenderWindow().Render()
-
-    def remove_selected(self):
-        from .meshing import to_open3d
-        from .parametrization import TriangularMesh
-
-        if not self.selected_faces:
-            return
-
-        geometry = self.selected_faces[0]["geometry"]
-
-        cell_ids_to_delete = set()
-        for selection in self.selected_faces:
-            cell_id = (
-                selection["cell_id"] - geometry._data.GetVerts().GetNumberOfCells()
-            )
-            if cell_id >= 0:
-                cell_ids_to_delete.add(cell_id)
-
-        new_cells = vtk.vtkCellArray()
-        cells = geometry._data.GetPolys()
-
-        cells.InitTraversal()
-        current_id, id_list = 0, vtk.vtkIdList()
-        while cells.GetNextCell(id_list):
-            if current_id not in cell_ids_to_delete:
-                new_cells.InsertNextCell(id_list)
-            current_id += 1
-
-        geometry._data.SetPolys(new_cells)
-        geometry._data.Modified()
-
-        faces = numpy_support.vtk_to_numpy(new_cells.GetConnectivityArray())
-        mesh = TriangularMesh(to_open3d(geometry.points, faces.reshape(-1, 3)))
-
-        geometry.swap_data(
-            points=mesh.vertices,
-            normals=mesh.compute_vertex_normals(),
-            faces=mesh.triangles,
-            meta=geometry._meta.copy(),
-            model=mesh,
-        )
-        return self.cleanup()
-
-    def on_key_press(self, obj, event):
-        key = self.GetInteractor().GetKeySym().lower()
-        if key in ["return", "enter", "delete", "backspace"]:
-            self.remove_selected()
-        return self.OnKeyPress()
+    from .interactor import DataContainerInteractor
 
 
 class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
     """VTK interactor style for building spline curves."""
 
-    def __init__(self, vtk_widget, data_pane):
+    def __init__(
+        self,
+        vtk_widget: "QVTKRenderWindowInteractor",
+        data_pane: "DataContainerInteractor",
+    ):
         super().__init__()
         self.vtk_widget = vtk_widget
         self.data_pane = data_pane
@@ -315,7 +47,7 @@ class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
         self.AddObserver("LeftButtonReleaseEvent", self.on_left_button_release)
         self.AddObserver("KeyPressEvent", self.on_key_press)
 
-    def _event_to_worldposition(self, position):
+    def _event_to_worldposition(self, position: Sequence[int]):
         event_position = (position[0], position[1], 0)
         r = self.renderer
         self.world_picker.Pick(*event_position, r)
@@ -331,7 +63,7 @@ class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
         camera_plane.IntersectWithLine(camera.GetPosition(), world_position, t, x)
         return x
 
-    def on_left_button_down(self, obj, event):
+    def on_left_button_down(self, obj: vtk.vtkInteractorStyle, event: str):
         """Handle left button press events"""
         event_position = [*self.GetInteractor().GetEventPosition(), 0]
 
@@ -349,11 +81,11 @@ class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
         func(position=world_position, actor=picked_actor)
         return self.OnLeftButtonDown()
 
-    def on_left_button_release(self, obj, event):
+    def on_left_button_release(self, obj: vtk.vtkInteractorStyle, event: str):
         self.selected_actor = None
         return self.OnLeftButtonUp()
 
-    def on_mouse_move(self, obj, event):
+    def on_mouse_move(self, obj: vtk.vtkInteractorStyle, event: str):
         """Handle mouse move events"""
         if self.selected_actor is None:
             return self.OnMouseMove()
@@ -375,7 +107,7 @@ class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
         self.current_connection = None
         self.vtk_widget.GetRenderWindow().Render()
 
-    def _create_point_actor(self, position):
+    def _create_point_actor(self, position: Sequence[int]):
         """Create a VTK actor for a control point"""
         point_data = vtk.vtkPoints()
         point_data.InsertNextPoint(position)
@@ -400,7 +132,7 @@ class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
 
         return actor
 
-    def _handle_spline_interaction(self, position, actor):
+    def _handle_spline_interaction(self, position: Sequence[int], actor: vtk.vtkActor):
         """Handle spline interaction events"""
         try:
             index = self.data_pane.container.get_actors().index(actor)
@@ -425,7 +157,7 @@ class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
         self.renderer.AddActor(actor)
         self._update_visualization()
 
-    def _update_point_position(self, position, **kwargs):
+    def _update_point_position(self, position: Sequence[int], **kwargs):
         """Update the position of a control point"""
         try:
             index = self.actors.index(self.selected_actor)
@@ -484,7 +216,7 @@ class CurveBuilderInteractorStyle(vtk.vtkInteractorStyleRubberBandPick):
         self.data_pane.data_changed.emit()
         return self.data_pane.render()
 
-    def on_key_press(self, obj, event):
+    def on_key_press(self, obj: vtk.vtkInteractorStyle, event: str):
         key = self.GetInteractor().GetKeySym().lower()
         if key in ["return", "enter", "delete"]:
             self._add_points_to_cluster()

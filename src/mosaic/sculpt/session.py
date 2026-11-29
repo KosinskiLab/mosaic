@@ -1,11 +1,5 @@
 """
-A ``SculptTarget`` owns the float64 working copies of a mesh's vertex and face
-arrays plus the lazy adjacency used by Smooth. A ``SculptSession`` wraps the
-target with stroke state.
-
-Two undo record shapes:
-  - ``PositionRecord``: a stroke (Grab/Smooth) only displaces existing vertices.
-  - ``SnapshotRecord``: a topology-changing op (Patch) replaces both arrays.
+Working mesh arrays and stroke state for a sculpt session.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
@@ -17,7 +11,9 @@ from typing import NamedTuple
 
 import igl
 import numpy as np
+from numpy.typing import DTypeLike
 
+from .connect import ConnectIndex, VertexFaces
 from .tools import build_adjacency, compute_boundary_mask
 
 __all__ = [
@@ -58,27 +54,40 @@ class ToolSpec(NamedTuple):
     hotkey: str
     label: str
     color: tuple[float, float, float]
+    brush: bool = True
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("view", "1", "1  View", (0.75, 0.78, 0.82)),
+    ToolSpec("erase", "1", "1  Erase", (0.86, 0.36, 0.33)),
     ToolSpec("grab", "2", "2  Grab", (0.98, 0.75, 0.18)),
     ToolSpec("smooth", "3", "3  Smooth", (0.18, 0.62, 0.78)),
     ToolSpec("patch", "4", "4  Patch", (0.72, 0.32, 0.78)),
+    ToolSpec("connect", "5", "5  Connect", (0.090, 0.549, 0.396), brush=False),
 )
 
-TOOL_BY_ID: dict[str, ToolSpec] = {t.id: t for t in TOOLS}
+# Plain viewing has no button or hotkey; pressing the active tool again returns to it.
+_VIEW = ToolSpec("view", "", "View", (0.75, 0.78, 0.82))
+
+TOOL_BY_ID: dict[str, ToolSpec] = {t.id: t for t in (*TOOLS, _VIEW)}
 TOOL_BY_HOTKEY: dict[str, str] = {t.hotkey: t.id for t in TOOLS}
 
 
-def _opt_copy(arr, dtype) -> np.ndarray | None:
+def _opt_copy(arr: np.ndarray | None, dtype: DTypeLike) -> np.ndarray | None:
     return None if arr is None else np.asarray(arr, dtype=dtype).copy()
 
 
 class SculptTarget:
     """Working buffers for one mesh under sculpt."""
 
-    __slots__ = ("vs", "fs", "_adjacency", "_normals", "_boundary_mask")
+    __slots__ = (
+        "vs",
+        "fs",
+        "_adjacency",
+        "_normals",
+        "_boundary_mask",
+        "_vertex_faces",
+        "_connect",
+    )
 
     def __init__(self, vs: np.ndarray, fs: np.ndarray) -> None:
         self.vs = np.ascontiguousarray(vs, dtype=np.float64)
@@ -86,6 +95,8 @@ class SculptTarget:
         self._adjacency = None
         self._normals: np.ndarray | None = None
         self._boundary_mask: np.ndarray | None = None
+        self._vertex_faces: VertexFaces | None = None
+        self._connect: ConnectIndex | None = None
 
     @property
     def n(self) -> int:
@@ -114,6 +125,20 @@ class SculptTarget:
             self._boundary_mask = compute_boundary_mask(self.fs, self.n)
         return self._boundary_mask
 
+    @property
+    def vertex_faces(self) -> VertexFaces:
+        """Triangles around each vertex, rebuilt after a topology change."""
+        if self._vertex_faces is None:
+            self._vertex_faces = VertexFaces(self.fs, self.n)
+        return self._vertex_faces
+
+    @property
+    def connect_index(self) -> ConnectIndex:
+        """Lookups for the Connect tool, rebuilt after a topology change."""
+        if self._connect is None:
+            self._connect = ConnectIndex(self.vs, self.fs, self.vertex_faces)
+        return self._connect
+
     def invalidate_normals(self) -> None:
         self._normals = None
 
@@ -124,6 +149,8 @@ class SculptTarget:
         self._adjacency = None
         self._normals = None
         self._boundary_mask = None
+        self._vertex_faces = None
+        self._connect = None
 
 
 class SculptSession:

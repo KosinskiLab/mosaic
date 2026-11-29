@@ -7,9 +7,10 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 import uuid
+from collections.abc import Sequence
 
 from qtpy.QtCore import Qt, QTimer, Signal
-from qtpy.QtGui import QFont
+from qtpy.QtGui import QFont, QMouseEvent
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -52,9 +53,16 @@ def _make_grid():
     return grid
 
 
-def _add_to_grid(grid, label_text, widget, row, col, wide=False):
+def _add_to_grid(
+    grid: QGridLayout,
+    label_text: str,
+    widget: QWidget,
+    row: int,
+    col: int,
+    wide: bool = False,
+):
     """Add a label: widget pair to the grid at the given logical column."""
-    label = QLabel(f"{label_text}:")
+    label = QLabel(label_text)
     widget.setFixedHeight(Colors.WIDGET_HEIGHT)
 
     width, gcol = 1, 2 * col
@@ -65,10 +73,12 @@ def _add_to_grid(grid, label_text, widget, row, col, wide=False):
     grid.addWidget(widget, row, gcol + 1, 1, width)
 
 
-def _pack_settings_into_grid(grid, settings_list, start_row=0):
+def _pack_settings_into_grid(
+    grid: QGridLayout, settings_list: Sequence, start_row: int = 0, start_col: int = 0
+):
     """Pack settings into the grid. Returns {param_name: widget}."""
     widgets = {}
-    row, col = start_row, 0
+    row, col = start_row, start_col
 
     for setting in settings_list:
         wide = setting.get("type") == "PathSelector"
@@ -84,7 +94,7 @@ def _pack_settings_into_grid(grid, settings_list, start_row=0):
     return widgets, row if col == 0 else row + 1
 
 
-def _clear_grid_from_row(grid, start_row):
+def _clear_grid_from_row(grid: QGridLayout, start_row: int):
     """Remove all items at row >= start_row from a QGridLayout."""
     to_remove = []
     for i in range(grid.count()):
@@ -106,7 +116,12 @@ class OperationCardWidget(QFrame):
     settings_changed = Signal()
 
     def __init__(
-        self, operation_name, operation_info, category_color, parent=None, node_id=None
+        self,
+        operation_name: str,
+        operation_info: dict,
+        category_color: str,
+        parent: QWidget | None = None,
+        node_id: str | None = None,
     ):
         super().__init__(parent)
         self.operation_name = operation_name
@@ -130,7 +145,7 @@ class OperationCardWidget(QFrame):
         self.setup_ui()
         self.setFixedHeight(self._collapsed_height)
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton:
             self.toggle_settings()
         super().mousePressEvent(event)
@@ -165,9 +180,7 @@ class OperationCardWidget(QFrame):
         title = QLabel(self.operation_name)
         title_font = QFont()
         title_font.setPixelSize(Typography.BODY)
-        title_font.setBold(True)
         title.setFont(title_font)
-        title.setStyleSheet(f"color: {self.category_color};")
         header_layout.addWidget(title)
         header_layout.addStretch()
 
@@ -181,7 +194,7 @@ class OperationCardWidget(QFrame):
         header_layout.addWidget(self.expand_btn)
 
         close_btn = QPushButton()
-        close_btn.setIcon(icon("ph.x", role="muted"))
+        close_btn.setIcon(icon("ph.trash", role="muted"))
         close_btn.setFixedSize(28, 28)
         close_btn.setStyleSheet(
             f"QPushButton {{ border: none}} QPushButton:hover {{ background: {Colors.BG_TERTIARY}; border-radius: 12px; }}"
@@ -193,14 +206,14 @@ class OperationCardWidget(QFrame):
 
         self.desc = QLabel(self.operation_info["description"])
         self.desc.setStyleSheet(
-            f"color: {Colors.TEXT_MUTED}; font-size: {Typography.SMALL}px;"
+            f"color: {Colors.TEXT_SECONDARY}; font-size: {Typography.SMALL}px;"
         )
         self.desc.setWordWrap(True)
         layout.addWidget(self.desc)
 
         self.params_summary = QLabel("No parameters set")
         self.params_summary.setStyleSheet(
-            f"color: {Colors.ICON_MUTED}; font-size: {Typography.SMALL}px; font-style: italic;"
+            f"color: {Colors.TEXT_MUTED}; font-size: {Typography.SMALL}px;"
         )
         self.params_summary.setWordWrap(True)
         layout.addWidget(self.params_summary)
@@ -279,7 +292,7 @@ class OperationCardWidget(QFrame):
         self.update_summary()
         layout.addWidget(self.settings_container)
 
-    def _add_operation_settings(self, settings):
+    def _add_operation_settings(self, settings: dict):
         """Add operation-specific settings widgets."""
         settings_outer = self.settings_container.layout()
 
@@ -292,7 +305,7 @@ class OperationCardWidget(QFrame):
             file_layout.setSpacing(8)
 
             count_layout = QHBoxLayout()
-            count_layout.addWidget(QLabel("Selected:"))
+            count_layout.addWidget(QLabel("Selected"))
             self.file_count_label = QLabel("0 files")
             self.file_count_label.setStyleSheet(
                 f"color: {Colors.TEXT_MUTED}; font-weight: 500;"
@@ -324,12 +337,13 @@ class OperationCardWidget(QFrame):
         if hasattr(self, "method_settings_config") and self.method_settings_config:
             self._add_method_settings_section()
 
-    def _add_base_settings(self, settings):
+    def _add_base_settings(self, settings: dict):
         """Add base operation settings to the grid layout."""
         if len(settings) == 0:
             return None
 
         self.method_combo = None
+        col = 0
         base_settings = settings["settings"][0] if settings["settings"] else None
 
         if base_settings and "options" in base_settings:
@@ -345,14 +359,16 @@ class OperationCardWidget(QFrame):
                 0,
             )
             self._settings_widgets[param_name] = self.method_combo
-            self._grid_row += 1
+            col = 1
 
         remaining = settings["settings"][1 if self.method_combo else 0 :]
         if remaining:
             new_widgets, self._grid_row = _pack_settings_into_grid(
-                self.settings_grid, remaining, start_row=self._grid_row
+                self.settings_grid, remaining, start_row=self._grid_row, start_col=col
             )
             self._settings_widgets.update(new_widgets)
+        elif col:
+            self._grid_row += 1
 
         self.method_settings_config = settings.get("method_settings", {})
 
@@ -362,7 +378,7 @@ class OperationCardWidget(QFrame):
         if self.method_combo:
             self._update_method_settings(self.method_combo.currentText())
 
-    def _update_method_settings(self, method):
+    def _update_method_settings(self, method: str):
         """Update method-specific settings based on selected method."""
         if not hasattr(self, "_method_start_row"):
             return None
@@ -381,14 +397,9 @@ class OperationCardWidget(QFrame):
         ]
 
         if method_settings:
-            # Separator with method name
-            separator = QLabel(f" {method} Settings")
-            separator.setFixedHeight(Colors.WIDGET_HEIGHT)
-            separator.setStyleSheet(
-                f"color: {Colors.TEXT_SECONDARY}; font-size: {Typography.SMALL}px;"
-                f"border-top: 1px solid {Colors.BORDER_DARK};"
-                f"padding-top: 6px;"
-            )
+            separator = QFrame()
+            separator.setFixedHeight(1)
+            separator.setStyleSheet(f"background: {Colors.BORDER_DARK};")
             self.settings_grid.addWidget(
                 separator, self._method_start_row, 0, 1, _COLS * 2
             )
@@ -440,6 +451,7 @@ class OperationCardWidget(QFrame):
         self.file_count_label.setText(f"{count} file{'s' if count != 1 else ''}")
 
         self.params_btn.setEnabled(True)
+        self.settings_changed.emit()
 
     def _configure_parameters(self):
         """Open dialog to configure import parameters for each file."""
@@ -509,7 +521,7 @@ class OperationCardWidget(QFrame):
             "visible_output": self.visible_output,
         }
 
-    def set_settings(self, settings):
+    def set_settings(self, settings: dict):
         """Set operation settings from config."""
 
         self.node_id = settings.get("id", self.node_id)
@@ -561,7 +573,7 @@ class PipelineTreeWidget(QTreeWidget):
 
     pipeline_changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setHeaderHidden(True)
         self.setIndentation(0)
@@ -603,12 +615,13 @@ class PipelineTreeWidget(QTreeWidget):
     def clear(self):
         super().clear()
         self._add_tail_spacer()
+        self.pipeline_changed.emit()
 
-    def _insert_before_spacer(self, item):
+    def _insert_before_spacer(self, item: QTreeWidgetItem):
         idx = self.indexOfTopLevelItem(self._tail_spacer)
         self.insertTopLevelItem(idx, item)
 
-    def add_operation_card(self, card_widget):
+    def add_operation_card(self, card_widget: OperationCardWidget):
         """Add operation card to list."""
 
         from ..icons import icon_pixmap
@@ -641,10 +654,11 @@ class PipelineTreeWidget(QTreeWidget):
 
         card_widget.removed.connect(lambda w: self._remove_card(item))
         card_widget.settings_changed.connect(lambda: self.scheduleDelayedItemsLayout())
+        card_widget.settings_changed.connect(self.pipeline_changed)
         self.pipeline_changed.emit()
         return item
 
-    def _remove_card(self, card_item):
+    def _remove_card(self, card_item: QTreeWidgetItem):
         """Remove card and update graph connectivity."""
         card_index = self.indexOfTopLevelItem(card_item)
 

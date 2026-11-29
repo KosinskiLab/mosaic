@@ -1,7 +1,5 @@
 """
-Central icon factory. All icons in the application should be created
-through this module as it enforces the palette convention and
-provides graceful fallbacks.
+Create every icon in the application.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
@@ -124,7 +122,7 @@ _COMPAT_SHIMS = {
 }
 
 
-def __getattr__(attr):
+def __getattr__(attr: str):
     if attr in _COMPAT_SHIMS:
         name, role = _COMPAT_SHIMS[attr]
         return icon(name, role=role)

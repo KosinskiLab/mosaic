@@ -17,6 +17,7 @@ from mosaic.operations import (
     smooth,
     visibility,
 )
+from mosaic.registry import MethodRegistry
 
 
 class TestCluster:
@@ -100,9 +101,30 @@ class TestDownsample:
         result = downsample(cloud, method="number", size=50)
         assert result.points.shape[0] == 50
 
+    def test_number_downsampling_is_reproducible(self, cloud):
+        first = downsample(cloud, method="number", size=50)
+        second = downsample(cloud, method="number", size=50)
+        np.testing.assert_array_equal(first.points, second.points)
+        np.testing.assert_array_equal(first.normals, second.normals)
+
     def test_center_of_mass(self, cloud):
         result = downsample(cloud, method="center_of_mass", radius=20.0)
         assert result.points.shape[0] < cloud.points.shape[0]
+
+    def test_center_of_mass_is_the_default(self, cloud):
+        np.testing.assert_array_equal(
+            downsample(cloud).points,
+            downsample(cloud, method="center_of_mass").points,
+        )
+
+    def test_gui_offers_only_center_of_mass(self):
+        settings = MethodRegistry.settings_dict("downsample")
+        assert settings["settings"][0]["options"] == ["Center of Mass"]
+
+    def test_center_of_mass_is_reproducible(self, cloud):
+        first = downsample(cloud, method="center_of_mass", radius=10.0)
+        second = downsample(cloud, method="center_of_mass", radius=10.0)
+        np.testing.assert_array_equal(first.points, second.points)
 
 
 class TestFit:
@@ -332,6 +354,23 @@ class TestRemesh:
             mesh_geom, method="subdivide", number_of_iterations=1, smooth=True
         )
         assert result is not None
+
+    def test_edge_length_keeps_mesh_it_cannot_remesh(self):
+        from mosaic.meshing.utils import to_open3d
+        from mosaic.parametrization import TriangularMesh
+
+        tet = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+        vs = np.concatenate([tet, -tet[1:]])
+        fs = np.array(
+            [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+            + [[0, 4, 5], [0, 6, 4], [0, 5, 6], [4, 6, 5]]
+        )
+        geom = GeometryData(
+            points=vs, model=TriangularMesh(to_open3d(vs, fs), repair=False)
+        )
+        with pytest.warns(UserWarning):
+            result = remesh(geom, method="edge_length", target_edge_length=2.0)
+        assert len(result.model.triangles) == len(fs)
 
     def test_vertex_clustering(self, mesh_geom):
         result = remesh(mesh_geom, method="vertex_clustering", voxel_size=20.0)

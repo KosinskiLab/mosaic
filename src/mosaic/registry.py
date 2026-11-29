@@ -1,8 +1,6 @@
 """
-Unified method and parameter registry for Mosaic operations.
-
-Defines parameters once; derives GUI settings dicts, REPL help,
-and display-name resolution from a single source of truth.
+Define each operation's methods and parameters once for the GUI, the REPL and
+display names.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
@@ -12,6 +10,7 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -177,7 +176,7 @@ class Operation:
     title: str = "Settings"
     targets: bool = True
 
-    def build_usage(self, method_name: str = None) -> str:
+    def build_usage(self, method_name: str | None = None) -> str:
         """Derive the canonical usage synopsis from parameter metadata.
 
         Parameters
@@ -292,12 +291,12 @@ _DECORATED_OPERATIONS = []
 
 
 def operation(
-    methods=(),
-    common_params=(),
-    method_param_name="method",
-    title="Settings",
-    targets=True,
-    decorator=None,
+    methods: tuple[Method, ...] = (),
+    common_params: tuple[Param, ...] = (),
+    method_param_name: str = "method",
+    title: str = "Settings",
+    targets: bool = True,
+    decorator: Callable[[Callable], Callable] | None = None,
 ):
     """Register an :class:`Operation` from a decorated function.
 
@@ -307,7 +306,7 @@ def operation(
     registration.
     """
 
-    def wrapper(func):
+    def wrapper(func: Callable):
         desc = ""
         method_descs = {}
         if func.__doc__:
@@ -772,7 +771,7 @@ MethodRegistry.register(
 MethodRegistry.register(
     Operation(
         name="save",
-        description="Save geometries or session (.pickle) to file.",
+        description="Save geometries or session (.mosaic) to file.",
         common_params=(
             Param(
                 "filepath",
@@ -794,7 +793,6 @@ MethodRegistry.register(
                     "em",
                     "h5",
                     "mosaic",
-                    "pickle",
                 ),
                 description="Output file format.",
             ),

@@ -1,10 +1,6 @@
 """
-Implements geometric surface models for point cloud data. This includes
-parameteric as well as non-parametric triangular-mesh based approaches.
-
-Children of the underlying abstract Parametrization class, also define
-means for equidistant sampling and computation of normal vectors.
-Furthermore, there are amenable to native python pickling.
+Surface models fitted to point clouds, from parametric shapes to triangle
+meshes.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
@@ -13,12 +9,17 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 
 import warnings
 from abc import ABC, abstractmethod
+from os import PathLike
+from typing import TYPE_CHECKING
 
 import igl
 import numpy as np
 from scipy import interpolate, optimize
 
 from . import meshing, utils
+
+if TYPE_CHECKING:
+    import open3d
 
 __all__ = [
     "RBF",
@@ -100,7 +101,7 @@ class Parametrization(ABC):
 
     @abstractmethod
     def points_per_sampling(
-        self, sampling_density: float, normal_offset: float = None
+        self, sampling_density: float, normal_offset: float | None = None
     ) -> int:
         """
         Computes the approximate number of random samples
@@ -219,7 +220,7 @@ class Sphere(Parametrization):
         return np.abs(centered - self.radius)
 
     def points_per_sampling(
-        self, sampling_density: float, normal_offset: float = None
+        self, sampling_density: float, normal_offset: float | None = None
     ) -> int:
         radius = self.radius
         if normal_offset is not None:
@@ -247,7 +248,7 @@ class Ellipsoid(Parametrization):
         self.orientations = np.asarray(orientations)
 
     @classmethod
-    def fit(cls, positions, **kwargs) -> "Ellipsoid":
+    def fit(cls, positions: np.ndarray, **kwargs) -> "Ellipsoid":
         """Fit an ellipsoid to a point cloud.
 
         Uses eigenvalue decomposition to solve for the three semi-axis
@@ -357,7 +358,7 @@ class Ellipsoid(Parametrization):
         return np.linalg.norm(points - norm_points, axis=1)
 
     def points_per_sampling(
-        self, sampling_density: float, normal_offset: float = None
+        self, sampling_density: float, normal_offset: float | None = None
     ) -> int:
         area_points = np.pi * np.square(sampling_density)
 
@@ -470,7 +471,7 @@ class Cylinder(Parametrization):
         center_init, direction_init, radius_init = cls._compute_initial_guess(positions)
         params_init = np.concatenate([center_init, direction_init, [radius_init]])
 
-        def objective(params):
+        def objective(params: np.ndarray):
             center = params[:3]
             direction = params[3:6]
             radius = params[6]
@@ -636,7 +637,7 @@ class Cylinder(Parametrization):
         )
 
     def points_per_sampling(
-        self, sampling_density: float, normal_offset: float = None
+        self, sampling_density: float, normal_offset: float | None = None
     ) -> int:
         area_points = np.square(sampling_density)
 
@@ -757,7 +758,9 @@ class RBF(Parametrization):
         normals = utils.compute_normals(points, k=15)
         return _normalize(normals)
 
-    def points_per_sampling(self, sampling_density: float, normal_offset=None) -> int:
+    def points_per_sampling(
+        self, sampling_density: float, normal_offset: float | None = None
+    ) -> int:
         (xmin, xmax), (ymin, ymax) = self.grid
         surface_area = (xmax - xmin) * (ymax - ymin)
 
@@ -843,7 +846,9 @@ class SplineCurve(Parametrization):
             normals[degenerate] = refs - np.sum(refs * t, axis=1, keepdims=True) * t
         return _normalize(normals)
 
-    def points_per_sampling(self, sampling_density: float, normal_offset=None) -> int:
+    def points_per_sampling(
+        self, sampling_density: float, normal_offset: float | None = None
+    ) -> int:
         curve_points = self.sample(1000)
         segments = curve_points[1:] - curve_points[:-1]
         length = np.sum(np.linalg.norm(segments, axis=1))
@@ -861,19 +866,46 @@ class TriangularMesh(Parametrization):
         Triangular mesh.
     """
 
-    def __init__(self, mesh, repair: bool = True):
+    _defects = None
+
+    def __init__(self, mesh: "open3d.geometry.TriangleMesh", repair: bool = True):
         self.mesh = mesh
 
         # We make sure the mesh is clean here to avoid segfaults from
         # ill-defined meshes during curvature or distance computation
         if repair:
-            self.mesh.remove_non_manifold_edges()
+            if meshing.utils._nonmanifold_edges(np.asarray(self.mesh.triangles)):
+                self.mesh.remove_non_manifold_edges()
             self.mesh.remove_degenerate_triangles()
             self.mesh.remove_duplicated_triangles()
+            pillow = meshing.utils._pillows(np.asarray(self.mesh.triangles))
+            if pillow.any():
+                self.mesh.remove_triangles_by_mask(pillow)
             self.mesh.remove_unreferenced_vertices()
             self.mesh.remove_duplicated_vertices()
+        self._orient()
 
-    def to_file(self, file_path):
+    def orient_outward(self) -> None:
+        """Turn closed pieces so their normals point outward."""
+        self._orient(outward=True)
+        return None
+
+    def _orient(self, outward: bool = False) -> None:
+        """Make winding consistent, keeping each piece's side unless ``outward``."""
+        import open3d as o3d
+
+        faces = np.asarray(self.mesh.triangles)
+        if outward:
+            oriented = _orient_closed_outward(np.asarray(self.mesh.vertices), faces)
+        else:
+            oriented = meshing.repair._orient_consistently(faces)
+        if not np.array_equal(oriented, faces):
+            self.mesh.triangles = o3d.utility.Vector3iVector(oriented)
+            if self.mesh.has_vertex_normals():
+                self.mesh.compute_vertex_normals()
+        return None
+
+    def to_file(self, file_path: str | PathLike[str]):
         from os.path import splitext
 
         ext = splitext(file_path)[1].lower()
@@ -888,7 +920,7 @@ class TriangularMesh(Parametrization):
 
         o3d.io.write_triangle_mesh(file_path, self.mesh)
 
-    def subset(self, idx):
+    def subset(self, idx: np.ndarray | list[int]):
         new_vertices = self.vertices[idx].copy()
 
         old_to_new = np.full(len(self.vertices), -1, dtype=np.int32)
@@ -902,7 +934,7 @@ class TriangularMesh(Parametrization):
         return TriangularMesh(new_mesh, repair=False)
 
     @classmethod
-    def from_file(cls, file_path):
+    def from_file(cls, file_path: str | PathLike[str]):
         import open3d as o3d
 
         return cls(mesh=o3d.io.read_triangle_mesh(file_path), repair=False)
@@ -918,7 +950,7 @@ class TriangularMesh(Parametrization):
             state["triangle_normals"] = np.asarray(self.mesh.triangle_normals)
         return {k: v.copy() for k, v in state.items()}
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict):
         import open3d as o3d
 
         mesh = meshing.to_open3d(state["vertices"], state["triangles"])
@@ -929,6 +961,7 @@ class TriangularMesh(Parametrization):
             setattr(mesh, attr, o3d.utility.Vector3dVector(state.get(attr)))
 
         self.mesh = mesh
+        self._orient()
 
     @property
     def vertices(self):
@@ -938,14 +971,22 @@ class TriangularMesh(Parametrization):
     def triangles(self):
         return np.asarray(self.mesh.triangles)
 
+    @property
+    def defects(self) -> list["meshing.MeshDefect"]:
+        """Holes, twisted spots and non-manifold edges left on the mesh."""
+        # functools.cached_property locks all instances together before 3.12.
+        if self._defects is None:
+            self._defects = meshing.check_mesh(self.vertices, self.triangles)
+        return self._defects
+
     @classmethod
-    def fit(cls, positions, **kwargs):
+    def fit(cls, positions: np.ndarray, **kwargs):
         raise NotImplementedError("Use a subclass (BallPivoting, PoissonMesh, etc.).")
 
     def sample(
         self,
         n_samples: int,
-        mesh_init_factor: bool = None,
+        mesh_init_factor: bool | None = None,
         normal_offset: float = 0.0,
         **kwargs,
     ) -> np.ndarray:
@@ -1021,7 +1062,7 @@ class TriangularMesh(Parametrization):
         return np.asarray(self.mesh.vertex_normals).copy()
 
     def points_per_sampling(
-        self, sampling_density: float, normal_offset: float = None
+        self, sampling_density: float, normal_offset: float | None = None
     ) -> int:
         area_per_sample = np.pi * np.square(sampling_density)
 
@@ -1321,13 +1362,13 @@ class BallPivoting(TriangularMesh):
         cls,
         positions: np.ndarray,
         radii: tuple[float] = (5.0,),
-        max_hole_size: float = None,
-        target_edge_length: float = None,
+        max_hole_size: float | None = None,
+        target_edge_length: float | None = None,
         smoothness: float = 0.0,
         curvature_weight: float = 0.0,
         pressure: float = 0.0,
         n_smoothing: int = 5,
-        k_neighbors=15,
+        k_neighbors: int = 15,
         boundary_ring: int = 0,
         normals: np.ndarray = None,
         **kwargs,
@@ -1391,13 +1432,7 @@ class BallPivoting(TriangularMesh):
             pcd, o3d.utility.DoubleVector(radii)
         )
 
-        # Remove noisy small meshes
-        clusters, cluster_n, _ = mesh.cluster_connected_triangles()
-        clusters = np.asarray(clusters)
-        cluster_n = np.asarray(cluster_n)
-        cutoff = 0.02 * cluster_n.sum()
-        triangles_to_remove = cluster_n[clusters] < cutoff
-        mesh.remove_triangles_by_mask(triangles_to_remove)
+        mesh = _drop_small_pieces(mesh)
 
         # Repair and smooth
         mesh = mesh.remove_non_manifold_edges()
@@ -1436,12 +1471,7 @@ class BallPivoting(TriangularMesh):
             warnings.warn(
                 f"Remeshing failed: {e}. Falling back to Liepa triangulation."
             )
-            add_fids = np.arange(len(fs), len(out_fs))
-            nv = len(vs)
-            new_vs, new_fs, _ = meshing.repair.triangulation_refine_leipa(
-                vs, out_fs, add_fids, np.sqrt(2)
-            )
-            vids = np.arange(nv, len(new_vs))
+            new_vs, new_fs, vids = _fill_by_refinement(vs, fs, out_fs, max_hole_size)
 
         if len(vids) > 0:
             new_vs = meshing.fair_mesh(
@@ -1453,7 +1483,7 @@ class BallPivoting(TriangularMesh):
                 pressure=pressure,
                 n_ring=boundary_ring,
             )
-        return cls(mesh=meshing.to_open3d(new_vs, new_fs))
+        return cls(mesh=_drop_small_pieces(meshing.to_open3d(new_vs, new_fs)))
 
 
 class PoissonMesh(TriangularMesh):
@@ -1562,7 +1592,7 @@ class AlphaShape(TriangularMesh):
         positions: np.ndarray,
         voxel_size: float = 1,
         alpha: float = 1,
-        target_edge_length: float = None,
+        target_edge_length: float | None = None,
         smoothness: float = 0.0,
         curvature_weight: float = 0.0,
         pressure: float = 0.0,
@@ -1671,7 +1701,7 @@ class ShrinkWrap(TriangularMesh):
         voxel_size: float = 1,
         max_iter: int = 100,
         k_neighbors: int = 8,
-        target_edge_length: float = None,
+        target_edge_length: float | None = None,
         smoothness: float = 0.0,
         curvature_weight: float = 0.0,
         pressure: float = 0.0,
@@ -1746,6 +1776,7 @@ class ShrinkWrap(TriangularMesh):
             Reconstructed surface mesh.
         """
         import gpytoolbox as gpy
+        import open3d as o3d
         from scipy.spatial import cKDTree
 
         positions = np.asarray(positions, dtype=np.float64)
@@ -1775,6 +1806,7 @@ class ShrinkWrap(TriangularMesh):
             mean_nn = float(real_tree.query(positions, k=2)[0][:, 1].mean())
             n_hull_samples = hull_shape.points_per_sampling(mean_nn)
 
+            o3d.utility.random.seed(0)
             pcd_hull = hull.sample_points_uniformly(number_of_points=n_hull_samples)
             hull_pts = np.asarray(pcd_hull.points, dtype=np.float64)
             hull_normals = np.asarray(pcd_hull.normals, dtype=np.float64)
@@ -1789,7 +1821,7 @@ class ShrinkWrap(TriangularMesh):
 
         tree = cKDTree(positions)
 
-        def sdf(Q):
+        def sdf(Q: np.ndarray):
             d, idx = tree.query(Q, k=1)
             sign = np.sign(np.einsum("ij,ij->i", Q - positions[idx], normals[idx]))
             sign = np.where(sign == 0, 1.0, sign)
@@ -1920,7 +1952,58 @@ class FlyingEdges(TriangularMesh):
         return cls(mesh=meshing.to_open3d(vertices, faces), repair=False)
 
 
-def _sample_from_mesh(mesh, n_samples: int, mesh_init_factor: int = None) -> np.ndarray:
+def _drop_small_pieces(mesh: "open3d.geometry.TriangleMesh"):
+    """Remove connected pieces holding under 2% of the mesh's triangles."""
+    clusters, cluster_n, _ = mesh.cluster_connected_triangles()
+    clusters, cluster_n = np.asarray(clusters), np.asarray(cluster_n)
+    mesh.remove_triangles_by_mask(cluster_n[clusters] < 0.02 * cluster_n.sum())
+    return mesh.remove_unreferenced_vertices()
+
+
+def _fill_by_refinement(
+    vs: np.ndarray, fs: np.ndarray, filled: np.ndarray, max_hole_size: float | None
+):
+    """Refine the hole-filling faces of ``filled`` by Liepa triangulation.
+
+    Returns the vertices, faces and indices of the vertices Liepa added.
+    """
+    nv = len(vs)
+    new_vs, new_fs, _ = meshing.repair.triangulation_refine_leipa(
+        vs, filled, np.arange(len(fs), len(filled)), np.sqrt(2)
+    )
+    repaired = meshing.to_open3d(new_vs, new_fs).remove_non_manifold_edges()
+    new_fs = meshing.close_holes(new_vs, np.asarray(repaired.triangles), max_hole_size)
+    return new_vs, new_fs, np.arange(nv, len(new_vs))
+
+
+def _orient_closed_outward(vs: np.ndarray, fs: np.ndarray) -> np.ndarray:
+    """Make winding consistent, then reverse closed pieces with negative volume."""
+    fs = meshing.repair._orient_consistently(fs)
+    labels = np.asarray(meshing.to_open3d(vs, fs).cluster_connected_triangles()[0])
+    tri = vs[fs]
+    volume = np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))
+    edges = np.sort(
+        np.concatenate([fs[:, [0, 1]], fs[:, [1, 2]], fs[:, [2, 0]]]), axis=1
+    )
+    _, inverse, counts = np.unique(
+        edges, axis=0, return_inverse=True, return_counts=True
+    )
+    open_faces = (counts[inverse.ravel()] == 1).reshape(3, -1).any(axis=0)
+    is_open = np.bincount(labels, weights=open_faces) > 0
+    flip = (np.bincount(labels, weights=volume) < 0) & ~is_open
+    out = fs.copy()
+    out[flip[labels]] = out[flip[labels], ::-1]
+    return out
+
+
+def _sample_from_mesh(
+    mesh: "open3d.geometry.TriangleMesh",
+    n_samples: int,
+    mesh_init_factor: int | None = None,
+) -> np.ndarray:
+    import open3d as o3d
+
+    o3d.utility.random.seed(0)
     if mesh_init_factor is None:
         point_cloud = mesh.sample_points_uniformly(
             number_of_points=n_samples,
@@ -1934,7 +2017,7 @@ def _sample_from_mesh(mesh, n_samples: int, mesh_init_factor: int = None) -> np.
 
 
 def _sample_from_chull(
-    positions_xyz: np.ndarray, n_samples: int, mesh_init_factor: int = None
+    positions_xyz: np.ndarray, n_samples: int, mesh_init_factor: int | None = None
 ) -> np.ndarray:
     chull = AlphaShape.fit(positions_xyz, smoothness=0.0, alpha=1)
     return _sample_from_mesh(chull.mesh, n_samples, mesh_init_factor)

@@ -1,28 +1,39 @@
 """
-The viewport feeds raw screen events through ``handle_event``. The controller
-owns the brush settings, the active ``SculptSession``, the polydata writer that
-syncs every stamp back to VTK in place, and the overlay actors.
+Turn viewport events into sculpt strokes, picks and previews on the bound mesh.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from enum import Enum, auto
-from typing import Optional
+from functools import partial
+from typing import TYPE_CHECKING
 
 import numpy as np
 import vtk
+from qtpy.QtGui import QColor
 
-from mosaic.meshing.utils import _edge_lengths
+from mosaic.meshing.utils import _edge_lengths, remove_faces
 
+from ..stylesheets import Colors
 from .adapter import (
     PolyDataPointWriter,
+    push_face_edit_undo,
+    push_topology_undo,
     read_geometry_arrays,
     swap_geometry_topology,
     sync_model_vertices,
 )
+from .connect import (
+    ConnectPreview,
+    add_connection,
+    next_base_edge,
+    remove_connection,
+)
+from .erase import ErasePreview, faces_under_brush
 from .overlay import SculptOverlay
 from .session import (
     TOOL_BY_HOTKEY,
@@ -37,6 +48,10 @@ from .tools import (
     patch_touched_loops,
     smooth_stamp,
 )
+
+if TYPE_CHECKING:
+    from ..geometry import Geometry
+    from .session import PositionRecord
 
 __all__ = ["Brush", "EventKind", "MeshHit", "SculptController"]
 
@@ -56,11 +71,16 @@ class Brush:
 class MeshHit:
     world_position: np.ndarray
     normal: np.ndarray
+    face: int = -1
 
 
 def pick_mesh(
-    picker, renderer, screen_x: int, screen_y: int, actor
-) -> Optional["MeshHit"]:
+    picker: vtk.vtkCellPicker,
+    renderer: vtk.vtkRenderer,
+    screen_x: int,
+    screen_y: int,
+    actor: vtk.vtkActor | None,
+) -> MeshHit | None:
     """Cell-pick at the given screen coords. Returns None on miss or wrong actor."""
     if picker.Pick(screen_x, screen_y, 0, renderer) == 0:
         return None
@@ -69,6 +89,7 @@ def pick_mesh(
     return MeshHit(
         world_position=np.asarray(picker.GetPickPosition(), dtype=np.float64),
         normal=np.asarray(picker.GetPickNormal(), dtype=np.float64),
+        face=int(picker.GetCellId()),
     )
 
 
@@ -118,6 +139,9 @@ class SculptController:
         self._picker: vtk.vtkCellPicker | None = None
         self._overlay: SculptOverlay | None = None
         self._render_callback = None
+        self._topology_callback = None
+        self._status_callback = None
+        self._connect_hinted = False
 
         # Resolves a geometry uuid to the object currently holding it, mirroring
         # ``container.get(uuid)``. Undo/redo closures resolve their target this
@@ -132,10 +156,18 @@ class SculptController:
 
         # Avoid round-tripping ``set_color()`` every move when already cleared.
         self._tint_active: bool = False
+        self._erase: np.ndarray | None = None
+        self._erase_preview: ErasePreview | None = None
+        self._erase_hover: ErasePreview | None = None
+        self._erase_centres: np.ndarray | None = None
+        self._connect_picks: list[int] = []
+        self._connect_triangle: tuple[int, int, int] | None = None
+        self._connect_preview: ConnectPreview | None = None
+        self._connect_shown: tuple | None = None
         self.radius_bounds: tuple[float, float] = (0.5, 500.0)
         self.smooth_strength: float = _DEFAULT_SMOOTH_STRENGTH
 
-    def attach_geometry(self, geometry) -> None:
+    def attach_geometry(self, geometry: "Geometry") -> None:
         vs, fs = read_geometry_arrays(geometry)
         target = SculptTarget(vs=vs, fs=fs)
         default_radius, self.radius_bounds = _radius_defaults(vs, fs)
@@ -150,6 +182,8 @@ class SculptController:
         self.session.set_tool(self._initial_tool())
         self._writer = PolyDataPointWriter(geometry._data)
         self._tint_active = False
+        self._clear_erase()
+        self._clear_connect()
         self._apply_tool_color(self.session.tool)
 
     def detach(self) -> None:
@@ -170,30 +204,53 @@ class SculptController:
         if self.session is not None:
             self.session.cancel_stroke()
         self._clear_tint()
+        self._clear_erase()
+        self._clear_connect()
         self.session = None
         self._geometry = None
         self._writer = None
         self._mesh_actor = None
 
-    def bind_renderer(self, renderer, mesh_actor=None, render_callback=None) -> None:
+    def bind_renderer(
+        self,
+        renderer: vtk.vtkRenderer,
+        mesh_actor: vtk.vtkActor | None = None,
+        render_callback: Callable[[], object] | None = None,
+        topology_callback: Callable[[], object] | None = None,
+        status_callback: Callable[[str], object] | None = None,
+    ) -> None:
         if self._overlay is not None and self._renderer is not None:
             self._overlay.detach(self._renderer)
 
         self._renderer = renderer
         self._mesh_actor = mesh_actor
         self._render_callback = render_callback
+        self._topology_callback = topology_callback
+        self._status_callback = status_callback
+        self._connect_hinted = False
         self._picker = vtk.vtkCellPicker()
         self._picker.SetTolerance(0.001)
         self._overlay = SculptOverlay()
         self._overlay.attach(renderer)
+        self._erase_preview = ErasePreview(renderer, TOOL_BY_ID["erase"].color)
+        self._erase_hover = ErasePreview(
+            renderer, TOOL_BY_ID["erase"].color, opacity=0.25
+        )
+        self._connect_preview = ConnectPreview(
+            renderer,
+            TOOL_BY_ID["connect"].color,
+            QColor(Colors.WARNING).getRgbF()[:3],
+        )
         if self.session is not None:
             self._apply_tool_color(self.session.tool)
 
-    def set_geometry_resolver(self, resolver) -> None:
+    def set_geometry_resolver(
+        self, resolver: "Callable[[str], Geometry | None]"
+    ) -> None:
         """Wire how undo/redo finds the live geometry for a uuid."""
         self._resolve_geometry = resolver
 
-    def _resolve_live(self, uuid):
+    def _resolve_live(self, uuid: str):
         """Return the geometry currently under ``uuid``, or None if it is gone."""
         if uuid is None:
             return None
@@ -201,7 +258,7 @@ class SculptController:
             return self._geometry
         return self._resolve_geometry(uuid)
 
-    def bind_mesh_actor(self, mesh_actor) -> None:
+    def bind_mesh_actor(self, mesh_actor: vtk.vtkActor) -> None:
         """Record which actor the cell-picker should match against."""
         self._mesh_actor = mesh_actor
 
@@ -209,11 +266,17 @@ class SculptController:
         if self._overlay is not None and self._renderer is not None:
             self._overlay.detach(self._renderer)
 
+        self._clear_erase()
+        self._clear_connect()
         self._overlay = None
+        self._erase_preview = None
+        self._erase_hover = None
+        self._connect_preview = None
         self._renderer = None
         self._mesh_actor = None
         self._picker = None
         self._render_callback = None
+        self._topology_callback = None
 
     def _apply_tint(self, indices: np.ndarray) -> None:
         """Color ``indices`` with the active tool's tint, on the source mesh."""
@@ -237,11 +300,14 @@ class SculptController:
         return None
 
     def set_tool(self, tool: str) -> None:
+        self._clear_erase()
+        self._clear_connect()
         self._apply_tool_color(tool)
         if self.session is None:
             return None
 
         self.session.set_tool(tool)
+        self._redraw_connect()
         return None
 
     def set_radius(self, value: float) -> None:
@@ -259,6 +325,8 @@ class SculptController:
         tool = TOOL_BY_HOTKEY.get(key)
         if tool is not None:
             self.set_tool(tool)
+        elif not TOOL_BY_ID[self.session.tool].brush:
+            return None
         elif key == "]":
             self.set_radius(self.brush.radius * 1.1)
         elif key == "[":
@@ -290,6 +358,19 @@ class SculptController:
         hit = self._pick(x, y)
         if hit is None:
             return None
+
+        if tool == "connect":
+            return self._click_connect(hit)
+
+        # Erase selects triangles; a brush smaller than one covers no vertex.
+        if tool == "erase":
+            if self._erase_hover is not None:
+                self._erase_hover.hide()
+            session.begin_stroke()
+            target = session.target
+            self._erase_centres = target.vs[target.fs].mean(axis=1)
+            self._stamp_erase(session, hit)
+            return self._request_render()
 
         active = self._brush_active(hit)
         if active.indices.size == 0 and tool != "patch":
@@ -328,6 +409,10 @@ class SculptController:
         if hit is None:
             return None
 
+        if tool == "erase":
+            self._stamp_erase(session, hit)
+            return self._request_render()
+
         active = self._brush_active(hit)
         if active.indices.size == 0:
             return None
@@ -347,6 +432,8 @@ class SculptController:
             return None
         if session.tool == "patch":
             self._commit_patch(session)
+        elif session.tool == "erase":
+            session.cancel_stroke()
         else:
             record = session.commit_stroke()
             if self._writer is not None:
@@ -404,6 +491,203 @@ class SculptController:
         else:
             self._clear_tint()
 
+    def _stamp_erase(self, session: SculptSession, hit: MeshHit) -> None:
+        """Add the triangles under the brush to the selection and show them."""
+        target = session.target
+        selected = faces_under_brush(
+            self._erase_centres, hit.world_position, self.brush.radius, hit.face
+        )
+        self._erase = selected if self._erase is None else self._erase | selected
+        if self._erase_preview is not None:
+            self._erase_preview.show(target.vs, target.fs[self._erase])
+        return None
+
+    def _clear_erase(self) -> None:
+        self._erase = None
+        for preview in (self._erase_preview, self._erase_hover):
+            if preview is not None:
+                preview.hide()
+        return None
+
+    def _hover_erase(self, hit: MeshHit) -> None:
+        """Show the triangles a click at ``hit`` would select."""
+        if self._erase_hover is None or self.session is None or hit.face < 0:
+            return None
+        target = self.session.target
+        # Only faces around the brushed vertices, never every face per move.
+        rows = [hit.face]
+        active = self._brush_active(hit).indices
+        if active.size:
+            rows = np.union1d(rows, target.vertex_faces.around(active))
+        rows = np.asarray(rows, dtype=np.int64)
+        selected = faces_under_brush(
+            target.vs[target.fs[rows]].mean(axis=1),
+            hit.world_position,
+            self.brush.radius,
+            int(np.searchsorted(rows, hit.face)),
+        )
+        self._erase_hover.show(target.vs, target.fs[rows[selected]])
+        return None
+
+    def commit_erase(self) -> None:
+        """Remove the faces selected with Erase, as one undo step."""
+        geometry, session, selected = self._geometry, self.session, self._erase
+        if geometry is None or session is None or selected is None:
+            return None
+        if not selected.any():
+            return None
+
+        target = session.target
+        before = (target.vs.copy(), target.fs.copy())
+        new_vs, new_fs, _ = remove_faces(target.vs, target.fs, selected)
+        self._clear_erase()
+        swap_geometry_topology(geometry, new_vs, new_fs)
+        self.adopt_topology(geometry)
+        self._push_topology_undo("Sculpt: erase", geometry, before, (new_vs, new_fs))
+        if self._topology_callback is not None:
+            self._topology_callback()
+        return None
+
+    @property
+    def connect_picks(self) -> tuple[int, ...]:
+        """Vertices picked with Connect, or the strip's last triangle."""
+        return tuple(self._connect_triangle or self._connect_picks)
+
+    def _snap_connect(self, hit: MeshHit | None) -> int:
+        """Return the vertex Connect snaps to at ``hit``, -1 for none."""
+        if hit is None or self.session is None:
+            return -1
+        target = self.session.target
+        return target.connect_index.snap(
+            target.vs, hit.face, hit.world_position, target.boundary_mask
+        )
+
+    def _show_connect(self, hit: MeshHit | None) -> None:
+        """Draw the boundary, the picks and the triangle a click would add."""
+        if self._connect_preview is None or self.session is None:
+            return None
+        snapped = self._snap_connect(hit)
+        # Rebuilding the preview uploads the whole mesh, so skip unchanged states.
+        state = (snapped, self.connect_picks)
+        if state == self._connect_shown:
+            return None
+        self._connect_shown = state
+
+        target = self.session.target
+        index = target.connect_index
+        base = self._connect_base(snapped)
+        edges, ghost, valid = index.edges, None, True
+        if base:
+            edges = np.vstack([edges, [base]])
+            if snapped >= 0:
+                ghost = index.plan(target.vs, [*base, snapped]).row
+                valid = ghost is not None
+                if not valid:
+                    ghost = np.array([*base, snapped])
+        dots = base or self._connect_picks
+        self._connect_preview.show(target.vs, edges, dots, ghost, valid, snapped)
+        return None
+
+    def _connect_base(self, snapped: int) -> list[int]:
+        """Return the edge a triangle reaching ``snapped`` grows from, if any."""
+        triangle = self._connect_triangle
+        if triangle is None:
+            return self._connect_picks if len(self._connect_picks) == 2 else []
+        target = self.session.target
+        index = target.connect_index
+        faces = index.faces[index.around(triangle)]
+        base = next_base_edge(target.vs, faces, triangle, snapped)
+        return [] if base is None else list(base)
+
+    def _redraw_connect(self) -> None:
+        """Draw the boundary again when Connect is active, as no hover will."""
+        if self.session is None or self.session.tool != "connect":
+            return None
+        self._connect_shown = None
+        self._show_connect(None)
+        return None
+
+    def _say(self, message: str) -> None:
+        if self._status_callback is not None:
+            self._status_callback(message)
+        return None
+
+    def _click_connect(self, hit: MeshHit) -> None:
+        """Pick the snapped vertex, adding a triangle once two are picked."""
+        snapped = self._snap_connect(hit)
+        picks = self.connect_picks
+        if snapped < 0 or (picks and picks[-1] == snapped):
+            return None
+        base = self._connect_base(snapped)
+        if not base:
+            if not picks and not self._connect_hinted:
+                self._connect_hinted = True
+                self._say("Esc or a right click starts a new strip")
+            self._connect_picks = [*picks, snapped]
+        elif not self._commit_connect([*base, snapped]):
+            return None
+        self._connect_shown = None
+        self._show_connect(hit)
+        return self._request_render()
+
+    def _commit_connect(self, picks: list[int]) -> bool:
+        """Add the triangle through ``picks`` as one undo step."""
+        geometry, session = self._geometry, self.session
+        if geometry is None or session is None:
+            return False
+        target = session.target
+        plan = target.connect_index.plan(target.vs, picks)
+        if plan.row is None:
+            self._say(plan.reason)
+            return False
+
+        row, flipped = plan.row, target.fs[plan.flip]
+        swap_geometry_topology(
+            geometry, target.vs, add_connection(target.fs, row, flipped)
+        )
+        self.adopt_topology(geometry)
+        push_face_edit_undo(
+            "Sculpt: connect",
+            getattr(geometry, "uuid", None),
+            partial(remove_connection, row=row, flipped=flipped),
+            partial(add_connection, row=row, flipped=flipped),
+            self._resolve_live,
+            self._on_topology_swap(),
+        )
+        if len(flipped):
+            self._say("Turned the smaller piece over so the windings agree")
+        if self._topology_callback is not None:
+            self._topology_callback()
+        index = target.connect_index
+        triangle = tuple(int(p) for p in picks)
+        if next_base_edge(target.vs, index.faces[index.around(picks)], triangle, -1):
+            self._connect_triangle = triangle
+        return True
+
+    def _clear_connect(self) -> bool:
+        """Drop the picks and hide the preview; True when there were picks."""
+        had_picks = bool(self.connect_picks)
+        self._connect_picks = []
+        self._connect_triangle = None
+        self._connect_shown = None
+        if self._connect_preview is not None:
+            self._connect_preview.hide()
+        return had_picks
+
+    def clear_connect_picks(self) -> bool:
+        """Drop the vertices picked with Connect.
+
+        Returns
+        -------
+        bool
+            True when there were picks to drop.
+        """
+        had_picks = self._clear_connect()
+        if had_picks:
+            self._redraw_connect()
+            self._request_render()
+        return had_picks
+
     def _commit_patch(self, session: SculptSession) -> None:
         painted = session.painted_boundary_indices()
         target = session.target
@@ -427,7 +711,14 @@ class SculptController:
         self._tint_active = False
         swap_geometry_topology(geometry, target.vs, target.fs)
         self._writer = PolyDataPointWriter(geometry._data)
-        self._push_patch_undo(geometry, record)
+        self._push_topology_undo(
+            "Sculpt: patch",
+            geometry,
+            (record.before_vs, record.before_fs),
+            (record.after_vs, record.after_fs),
+        )
+        if self._topology_callback is not None:
+            self._topology_callback()
         return None
 
     def _update_hover(self, x: int, y: int) -> None:
@@ -453,7 +744,15 @@ class SculptController:
         self._overlay.set_cursor_radius(pixels)
         if self.session is not None and not self.session.in_stroke:
             tool = self.session.tool
-            if hit is None or tool == "view":
+            if self._erase_hover is not None:
+                self._erase_hover.hide()
+            if tool == "connect":
+                self._clear_tint()
+                self._show_connect(hit)
+            elif tool == "erase" and hit is not None:
+                self._clear_tint()
+                self._hover_erase(hit)
+            elif hit is None or tool == "view":
                 self._clear_tint()
             elif tool == "patch":
                 target = self.session.target
@@ -498,7 +797,12 @@ class SculptController:
     def _pick(self, x: int, y: int) -> MeshHit | None:
         if self._renderer is None or self._picker is None or self._mesh_actor is None:
             return None
-        return pick_mesh(self._picker, self._renderer, x, y, self._mesh_actor)
+        hit = pick_mesh(self._picker, self._renderer, x, y, self._mesh_actor)
+        if hit is None or self._geometry is None:
+            return hit
+        # The picker counts the point cells drawn before the triangles.
+        offset = self._geometry._data.GetVerts().GetNumberOfCells()
+        return replace(hit, face=hit.face - offset)
 
     def _brush_active(self, hit: MeshHit) -> ActiveSet:
         if self.session is None:
@@ -579,7 +883,9 @@ class SculptController:
             return self.session.tool
         return "view"
 
-    def _push_stroke_undo(self, session, record) -> None:
+    def _push_stroke_undo(
+        self, session: SculptSession, record: "PositionRecord"
+    ) -> None:
         from ..undo import STACK
 
         uuid = getattr(self._geometry, "uuid", None)
@@ -591,7 +897,7 @@ class SculptController:
         before = record.before_positions
         after = record.after_positions
 
-        def apply(positions):
+        def apply(positions: np.ndarray):
             geom = self._resolve_live(uuid)
             if geom is None or indices.size == 0:
                 return None
@@ -627,35 +933,56 @@ class SculptController:
         )
         return None
 
-    def _push_patch_undo(self, geometry, record) -> None:
-        from ..undo import STACK
+    def _push_topology_undo(
+        self,
+        label: str,
+        geometry: "Geometry",
+        before: tuple[np.ndarray, np.ndarray],
+        after: tuple[np.ndarray, np.ndarray],
+    ) -> None:
+        push_topology_undo(
+            label,
+            getattr(geometry, "uuid", None),
+            before,
+            after,
+            self._resolve_live,
+            self._on_topology_swap(),
+        )
+        return None
 
-        uuid = getattr(geometry, "uuid", None)
+    def _on_topology_swap(self) -> Callable[["Geometry"], None]:
+        """Return what undo and redo call after swapping a geometry's mesh."""
         # Capture the render trigger now; see _push_stroke_undo for why the
         # controller's live callback is unreliable once sculpt mode is gone.
-        render = self._render_callback
+        render = self._topology_callback or self._render_callback
 
-        def swap(vs, fs):
-            geom = self._resolve_live(uuid)
-            if geom is None:
-                return None
-            swap_geometry_topology(geom, vs, fs)
-            if self._geometry is geom:
-                # We are still the active mesh: keep the live session in sync and
-                # rebind the controller's writer to the freshly-rebuilt polydata.
-                if self.session is not None:
-                    self.session.target.replace_topology(vs, fs)
-                self._writer = PolyDataPointWriter(geom._data)
+        def on_swap(swapped: "Geometry") -> None:
+            self.adopt_topology(swapped)
             self._tint_active = False
+            if self._geometry is swapped:
+                self._redraw_connect()
             if render is not None:
                 render()
             return None
 
-        STACK.push_pair(
-            "Sculpt: patch",
-            undo=lambda: swap(record.before_vs, record.before_fs),
-            redo=lambda: swap(record.after_vs, record.after_fs),
-        )
+        return on_swap
+
+    def adopt_topology(self, geometry: "Geometry") -> None:
+        """Take a new mesh of the sculpted geometry into the session.
+
+        Parameters
+        ----------
+        geometry : Geometry
+            Geometry whose mesh was replaced; ignored unless it is the one
+            being sculpted.
+        """
+        if self._geometry is not geometry:
+            return None
+        if self.session is not None:
+            self.session.target.replace_topology(*read_geometry_arrays(geometry))
+        self._clear_erase()
+        self._clear_connect()
+        self._writer = PolyDataPointWriter(geometry._data)
         return None
 
     def _request_render(self) -> None:

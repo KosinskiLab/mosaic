@@ -13,6 +13,7 @@ _module_map = {
         "center_mesh",
         "to_tsi",
         "fill_mesh",
+        "remove_faces",
     ],
     ".repair": [
         "fair_mesh",
@@ -20,6 +21,7 @@ _module_map = {
         "close_holes",
         "bridge_boundaries",
         "triangulation_refine_leipa",
+        "fill_loop",
     ],
     ".volume": [
         "mesh_volume",
@@ -28,6 +30,8 @@ _module_map = {
         "MeshMerger",
         "MeshSimplifier",
     ],
+    ".defects.check": ["MeshDefect", "check_mesh", "KINDS", "Kind"],
+    ".defects.fix": ["FixResult", "fix_defect"],
     ".hmff": ["equilibrate_fit"],
     ".coarse_graining": ["mesh_to_cg"],
     ".texture": ["TextureSampler"],
@@ -40,7 +44,7 @@ for module_path, functions in _module_map.items():
         _lazy_imports[func_name] = (module_path, func_name)
 
 
-def __getattr__(name):
+def __getattr__(name: str):
     module_path, attr_name = _lazy_imports.get(name, ("", ""))
 
     if not module_path:

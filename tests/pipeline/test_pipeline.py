@@ -42,6 +42,12 @@ class TestStripFilepath:
         """Test with just filename."""
         assert strip_filepath("test.xyz") == "test"
 
+    def test_keeps_dots_before_the_extension(self):
+        assert strip_filepath("/d/TS_012.rec.mrc") == "TS_012.rec"
+        assert (
+            strip_filepath("/d/PR8-TS10_10.00Apx_seg.mrc.gz") == "PR8-TS10_10.00Apx_seg"
+        )
+
 
 class TestNaturalSortKey:
     """Tests for natural_sort_key utility function."""
@@ -359,7 +365,7 @@ class TestExecuteRun:
 
         simple_run_config["operations"][1]["settings"]["output_dir"] = str(output_dir)
 
-        output_file = output_dir / "test_run.pickle"
+        output_file = output_dir / "test_run.mosaic"
         output_file.write_bytes(b"dummy")
 
         result = execute_run(simple_run_config, skip_complete=True)
@@ -490,7 +496,7 @@ class TestCLI:
             ["mosaic-pipeline", str(valid_config), "--index", "0", "--dry-run"],
         ):
             with patch("mosaic.scripts.pipeline.ProcessPoolExecutor"):
-                result = main()
+                main()
 
         captured = capsys.readouterr()
         assert expected_run_id in captured.out

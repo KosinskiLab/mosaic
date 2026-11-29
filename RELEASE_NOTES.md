@@ -1,3 +1,53 @@
+# Release Notes v1.4.0
+
+Version 1.4.0 brings automatic mesh quality checks with local repair, new Sculpt tools, clipping and batch work across sessions.
+
+## Features
+
+- Meshes are checked for defects, which can be inspected and resolved automatically.
+- Sculpt can erase triangles and connect open boundaries.
+- Clipping planes to look inside objects.
+- Working with many sessions is easier. Sessions can be linked to their tomograms, which then open together with the session, and files such as picks or meshes can be imported into many sessions at once.
+
+## Improvements
+
+- Meshes are consistently oriented outward.
+- Faster loading of large meshes.
+- Simpler batch navigator and Rename dialog.
+- Outlier removal and presets in the pipeline builder.
+- Reproducible clustering and sampling.
+- Background jobs recover from worker crashes and stop workers that exceed the memory limit.
+
+## Bug Fixes
+
+- Fixed false self-intersections on flat surfaces.
+- Fixed script arguments altering text and path values.
+- Fixed panels not following the main window.
+- Fixed the sculpt cursor on VTK 9.7.
+
+## Breaking Changes
+
+- Mesh Delete and Mesh Add modes are replaced by Sculpt's Erase and Connect.
+- Task cancelling has been removed.
+- Center of Mass is the only downsampling method in the GUI.
+- Pipeline runs fail on any failed geometry.
+- Sessions are saved as `.mosaic` files. Legacy `.pickle` sessions still open.
+
+## Developer Notes
+
+- New `mosaic.meshing.defects` package with `check_mesh` and `fix_defect`.
+- Indexed session format in `mosaic.formats.session`.
+- Imports record their source file in the geometry metadata (`_meta["source"]`).
+- The code base follows ruff conventions.
+
+## Installation
+
+```bash
+pip install -U mosaic-gui==1.4.0
+```
+
+---
+
 # Release Notes v1.3.1
 
 Version 1.3.1 adds a shape parameter field to the Export Data functionality of the pipeline. This allows for defining tomogram shapes, for instance used for Relion5 export. The corresponding writers have been updated to emit a warning if the shape is unavailable and inferred from the bounding box of the data.

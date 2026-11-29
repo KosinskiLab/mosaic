@@ -7,8 +7,12 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 import sys
+from typing import Any
 
 from importlib_resources import files
+from qtpy.QtCore import QEvent, QObject
+from qtpy.QtGui import QPalette
+from qtpy.QtWidgets import QApplication, QComboBox, QWidget
 
 __all__ = [
     "Colors",
@@ -63,9 +67,6 @@ class Colors:
         "BG_TERTIARY": "#f4f4f5",  # Surface tint (Zinc 100)
         "BG_HOVER": "rgba(0, 0, 0, 0.06)",
         "BG_PRESSED": "rgba(0, 0, 0, 0.10)",
-        "SUCCESS": "#10b981",
-        "WARNING": "#f59e0b",
-        "ERROR": "#ef4444",
     }
 
     DARK = {
@@ -80,9 +81,6 @@ class Colors:
         "BG_TERTIARY": "#27272a",  # Surface tint (Zinc 800)
         "BG_HOVER": "rgba(255, 255, 255, 0.06)",
         "BG_PRESSED": "rgba(255, 255, 255, 0.10)",
-        "SUCCESS": "#34d399",
-        "WARNING": "#fbbf24",
-        "ERROR": "#f87171",
     }
 
     @classmethod
@@ -96,7 +94,7 @@ class Colors:
         cls.ICON_ACTIVE = cls.TEXT_SECONDARY
 
     @classmethod
-    def alpha(cls, token, value):
+    def alpha(cls, token: str, value: float):
         """Return a palette color at the given alpha as an rgba() string."""
         import re
 
@@ -114,6 +112,10 @@ class Colors:
     def is_dark(cls):
         """Return True if the current palette is dark."""
         return cls.PRIMARY == cls.DARK["PRIMARY"]
+
+    SUCCESS = "#178c65"  # Emerald
+    WARNING = "#a9701b"  # Amber
+    ERROR = "#de4151"  # Ruby
 
     RADIUS = 6  # Standard border radius for controls (px)
     WIDGET_HEIGHT = 30  # Standard height for input widgets (px)
@@ -150,18 +152,18 @@ class Colors:
 
     CATEGORY = {
         # Pipeline operation categories
-        "input": "#6366f1",  # Indigo
-        "preprocessing": "#3b82f6",  # Blue
-        "parametrization": "#10b981",  # Emerald
-        "analysis": "#06b6d4",  # Cyan
-        "export": "#f97316",  # Orange
+        "input": "#766ae7",  # Iris
+        "preprocessing": "#287cdc",  # Sapphire
+        "parametrization": "#178c65",  # Emerald
+        "analysis": "#19869c",  # Peacock
+        "export": "#a9701b",  # Amber
         # Animation types
-        "trajectory": "#3b82f6",  # Blue
-        "camera": "#10b981",  # Emerald
-        "zoom": "#14b8a6",  # Teal
-        "volume": "#eab308",  # Yellow
-        "visibility": "#8b5cf6",  # Violet
-        "waypoint": "#ec4899",  # Pink
+        "trajectory": "#287cdc",  # Sapphire
+        "camera": "#178c65",  # Emerald
+        "zoom": "#19869c",  # Peacock
+        "volume": "#a9701b",  # Amber
+        "visibility": "#766ae7",  # Iris
+        "waypoint": "#d4496e",  # Garnet
     }
 
 
@@ -169,7 +171,7 @@ class Colors:
 Colors.apply_palette(Colors.LIGHT)
 
 
-def _get_resource_path(resource_name):
+def _get_resource_path(resource_name: str):
     """Get the absolute path to a resource in the package."""
     # Build an absolute path to the requested resource inside the package data directory.
     # Convert the path to POSIX format because Qt stylesheets expect forward slashes.
@@ -192,7 +194,7 @@ def _build_QGroupBox_style():
     QGroupBox::title {{
         subcontrol-origin: padding;
         left: 0px;
-        color: {Colors.TEXT_MUTED};
+        color: {Colors.TEXT_SECONDARY};
     }}
 """
 
@@ -770,7 +772,7 @@ def build_qt_palette():
     return pal
 
 
-def _get_nswindow(widget):
+def _get_nswindow(widget: QWidget):
     """Return the NSWindow pointer for a Qt widget, or None."""
     if sys.platform != "darwin":
         return None
@@ -794,7 +796,7 @@ def _get_nswindow(widget):
         return None
 
 
-def _apply_macos_titlebar(ns_win, hide_title=False):
+def _apply_macos_titlebar(ns_win: Any, hide_title: bool = False):
     """Make a native window's title bar transparent with themed background.
 
     Parameters
@@ -885,7 +887,7 @@ def _apply_macos_titlebar(ns_win, hide_title=False):
         pass
 
 
-def _set_macos_titlebar_transparent(ns_win):
+def _set_macos_titlebar_transparent(ns_win: Any):
     """Re-assert a transparent title bar on a native window."""
     try:
         import ctypes
@@ -903,7 +905,7 @@ def _set_macos_titlebar_transparent(ns_win):
     return None
 
 
-def _update_macos_titlebar_color(ns_win):
+def _update_macos_titlebar_color(ns_win: Any):
     """Set an NSWindow's background color to match the current theme surface."""
     try:
         import ctypes
@@ -970,7 +972,7 @@ def install_macos_titlebar_filter():
     if sys.platform != "darwin":
         return None
 
-    from qtpy.QtCore import QEvent, QObject, QTimer
+    from qtpy.QtCore import QTimer
     from qtpy.QtWidgets import QApplication, QMainWindow, QTabBar
 
     tab_bar_events = (
@@ -980,7 +982,7 @@ def install_macos_titlebar_filter():
         QEvent.Type.Resize,
     )
 
-    def _restore_transparency(window):
+    def _restore_transparency(window: QWidget):
         if (ns_win := _get_nswindow(window)) is not None:
             _set_macos_titlebar_transparent(ns_win)
         return None
@@ -988,7 +990,7 @@ def install_macos_titlebar_filter():
     class _MacOSTitleBarFilter(QObject):
         """Event filter that styles the native title bar of every top-level window."""
 
-        def eventFilter(self, obj, event):
+        def eventFilter(self, obj: QObject, event: QEvent):
             # QTabBar geometry changes make Qt's cocoa plugin reset
             # titlebarAppearsTransparent on the main window (updateMacBorderMetrics).
             if isinstance(obj, QTabBar) and event.type() in tab_bar_events:
@@ -1016,13 +1018,13 @@ def install_macos_titlebar_filter():
 
 def build_appstyle():
 
-    from qtpy.QtWidgets import QComboBox, QMenu, QProxyStyle
+    from qtpy.QtWidgets import QMenu, QProxyStyle
 
     class MosaicStyle(QProxyStyle):
         def __init__(self):
             super().__init__("Fusion")
 
-        def polish(self, obj):
+        def polish(self, obj: QWidget | QPalette | QApplication):
             from qtpy.QtGui import QPalette
 
             if isinstance(obj, QPalette):
@@ -1033,8 +1035,8 @@ def build_appstyle():
                 return self._install_menu_popup(obj)
 
         @staticmethod
-        def _install_menu_popup(combo):
-            def _show_popup(combo=combo):
+        def _install_menu_popup(combo: QComboBox):
+            def _show_popup(combo: QComboBox = combo):
                 from qtpy.QtCore import QPoint, Qt
 
                 if (old := getattr(combo, "_popup_menu", None)) is not None:
@@ -1060,6 +1062,11 @@ def build_appstyle():
 
                 current = combo.currentIndex()
                 for i in range(combo.count()):
+                    role = Qt.ItemDataRole.AccessibleDescriptionRole
+                    if combo.itemData(i, role) == "separator":
+                        menu.addSeparator()
+                        continue
+
                     action = menu.addAction(combo.itemText(i))
                     if i == current:
                         f = action.font()

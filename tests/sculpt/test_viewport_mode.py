@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import vtk
+from qtpy.QtCore import QObject
 
 from mosaic.sculpt.mode import SculptMode
 from mosaic.viewport import ViewportInteractor
@@ -10,6 +11,7 @@ from mosaic.widgets.status_indicator import ViewerModes
 def test_set_mode_sculpt_constructs_mode_and_activates():
     """set_mode(SCULPT) builds a SculptMode with the cached controller and HUD, then activates it."""
     vm = ViewportInteractor.__new__(ViewportInteractor)
+    QObject.__init__(vm)
     vm._interaction_mode = "view"
     vm._active_mode = None
     vm._prop_ids = None
@@ -28,6 +30,13 @@ def test_set_mode_sculpt_constructs_mode_and_activates():
     hud.set_tool.assert_called_with("view")
     MockMode.assert_called_once()
     instance.activate.assert_called_once()
+    messages = []
+    vm.status_message.connect(messages.append)
+    MockMode.call_args.kwargs["status"]("hint")
+    assert messages == ["hint"]
+    MockMode.call_args.kwargs["deselect"]()
+    for pane in vm.panes:
+        pane.deselect.assert_called_once()
     assert vm._interaction_mode == "sculpt"
     assert vm._active_mode is instance
 
@@ -121,3 +130,47 @@ def test_sculpt_mode_set_tool_forwards_to_controller_without_session():
     mode.set_tool("grab")
     hud.set_tool.assert_called_with("grab")
     controller.set_tool.assert_called_with("grab")
+
+
+def test_connect_hides_the_brush_ring_until_a_brush_tool():
+    from mosaic.sculpt.controller import SculptController
+
+    mode = SculptMode.__new__(SculptMode)
+    mode._vtk_widget = MagicMock()
+    mode._vtk_widget.GetRenderWindow().GetInteractor.return_value = None
+    mode.style = mode.camera_style = None
+    mode._hud = None
+    mode.controller = SculptController()
+    mode.controller.bind_renderer(vtk.vtkRenderer())
+    ring = mode.controller._overlay.cursor_ring
+    mode.set_tool("connect")
+    assert not ring.GetVisibility()
+    mode.set_tool("erase")
+    assert ring.GetVisibility()
+
+
+def test_right_click_in_the_view_tool_deselects():
+    deselect = MagicMock()
+    viewport = MagicMock()
+    viewport.vtk_widget.devicePixelRatio.return_value = 1
+    viewport.vtk_widget.height.return_value = 200
+    viewport.vtk_widget.mapFromGlobal.return_value.x.return_value = 0
+    viewport.vtk_widget.mapFromGlobal.return_value.y.return_value = 0
+    models = MagicMock()
+    models.container.data = []
+    mode = SculptMode(viewport, models, None, MagicMock(), deselect=deselect)
+    mode.activate()
+
+    window = vtk.vtkRenderWindow()
+    window.AddRenderer(vtk.vtkRenderer())
+    interactor = vtk.vtkGenericRenderWindowInteractor()
+    interactor.SetRenderWindow(window)
+    interactor.EnableRenderOff()
+    interactor.SetInteractorStyle(mode.camera_style)
+    for drag in (40, 0):
+        interactor.SetEventInformation(100, 100, 0, 0)
+        interactor.InvokeEvent("RightButtonPressEvent")
+        interactor.SetEventInformation(100 + drag, 100, 0, 0)
+        interactor.InvokeEvent("MouseMoveEvent")
+        interactor.InvokeEvent("RightButtonReleaseEvent")
+        assert deselect.call_count == (drag == 0)

@@ -1,14 +1,22 @@
+import logging
+import os
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from qtpy.QtCore import (
     QEvent,
     QItemSelection,
     QItemSelectionModel,
+    QModelIndex,
+    QObject,
+    QPoint,
     QRect,
+    QSize,
     Qt,
     Signal,
 )
-from qtpy.QtGui import QColor, QPainter
+from qtpy.QtGui import QColor, QDropEvent, QPainter
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -21,17 +29,29 @@ from qtpy.QtWidgets import (
     QPushButton,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from ..formats.session import prefer_mosaic_sessions, session_save_path
 from ..icons import icon as _icon_factory
 from ..pipeline._utils import natural_sort_key, strip_filepath
+from ..settings import Settings
 from ..stylesheets import Colors, Typography
 from ..tree_state import TreeState, TreeStateData
+from .dock import CheckableMenu, menu_pos_above, style_popup
 from .message_box import MosaicMessageBox
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from ..data import MosaicData
+    from ..geometry import Geometry
+    from ..meshing.defects.check import MeshDefect
+    from ..parametrization import TriangularMesh
 
 
 class SelectionIndicator(QWidget):
@@ -68,7 +88,7 @@ class SelectionIndicator(QWidget):
         self.setVisible(True)
         self._on_theme_changed()
 
-    def eventFilter(self, obj, event):
+    def eventFilter(self, obj: QObject, event: QEvent):
         if obj is self._tree.viewport() and event.type() == QEvent.Type.Resize:
             self._reposition()
             self._recompute()
@@ -100,7 +120,9 @@ class SelectionIndicator(QWidget):
         self._update_label(self._bottom_label, self._below, "\u2193")
         self._reposition()
 
-    def _update_label(self, label, items, arrow):
+    def _update_label(
+        self, label: QLabel, items: Sequence[QTreeWidgetItem], arrow: str
+    ):
         if not items:
             label.hide()
             return
@@ -122,7 +144,7 @@ class SelectionIndicator(QWidget):
         self._top_label.setGeometry(4, 0, w - 8, 16)
         self._bottom_label.setGeometry(4, h - 16, w - 8, 16)
 
-    def _scroll_to(self, items):
+    def _scroll_to(self, items: Sequence[QTreeWidgetItem]):
         if not items:
             return
         target = items[0]
@@ -152,7 +174,7 @@ class _DropAwareTreeWidget(QTreeWidget):
 
     dropped = Signal()
 
-    def dropEvent(self, event):
+    def dropEvent(self, event: QDropEvent):
         super().dropEvent(event)
         self.dropped.emit()
 
@@ -161,8 +183,9 @@ class ContainerTreeWidget(QFrame):
     """Drop-in replacement for ContainerListWidget using QTreeWidget for grouping support."""
 
     structure_changed = Signal()
+    defect_requested = Signal(object)
 
-    def __init__(self, title: str = None, compact: bool = False):
+    def __init__(self, title: str | None = None, compact: bool = False):
         super().__init__()
         self.setFrameStyle(QFrame.Shape.NoFrame)
 
@@ -195,6 +218,9 @@ class ContainerTreeWidget(QFrame):
             MetadataItemDelegate(self.tree_widget, compact=compact)
         )
         self._selection_indicator = SelectionIndicator(self.tree_widget)
+        self.tree_widget.active_defect_geometry = None
+        self.tree_widget.viewport().installEventFilter(_DefectIconClicks(self))
+        _defect_notifier().checked.connect(self.tree_widget.viewport().update)
 
         layout.addWidget(self.tree_widget)
 
@@ -210,6 +236,18 @@ class ContainerTreeWidget(QFrame):
             }}
             """
         )
+
+    def set_active_defect(self, geometry: "Geometry | None") -> None:
+        """Draw the attention icon of ``geometry``'s row filled, or none.
+
+        Parameters
+        ----------
+        geometry : Geometry or None
+            Geometry whose defect is highlighted in the viewport.
+        """
+        self.tree_widget.active_defect_geometry = geometry
+        self.tree_widget.viewport().update()
+        return None
 
     def selected_items(self):
         # We specifically omit GroupTreeWidgetItem
@@ -270,7 +308,7 @@ class ContainerTreeWidget(QFrame):
             for uuid in uuids:
                 group_item.addChild(uuid_to_items[uuid])
 
-    def update(self, uuid_to_items):
+    def update(self, uuid_to_items: "Mapping[str, StyledTreeWidgetItem]"):
         """
         Update tree incrementally based on provided items.
 
@@ -289,7 +327,9 @@ class ContainerTreeWidget(QFrame):
                 continue
             self.tree_widget.addTopLevelItem(item)
 
-    def _move_items_to_parent(self, items, new_parent):
+    def _move_items_to_parent(
+        self, items: Sequence[QTreeWidgetItem], new_parent: QTreeWidgetItem
+    ):
         """Move items to a new parent (or root if None).
 
         Parameters
@@ -363,7 +403,7 @@ class ContainerTreeWidget(QFrame):
         self.structure_changed.emit()
         return len(selected_items)
 
-    def traverse(self, reverse=False):
+    def traverse(self, reverse: bool = False):
         """Generator that yields all (item, parent, index) tuples.
 
         Parameters
@@ -388,7 +428,7 @@ class ContainerTreeWidget(QFrame):
         else:
             yield from items
 
-    def _process_tree_items(self, uuid_to_items):
+    def _process_tree_items(self, uuid_to_items: "Mapping[str, StyledTreeWidgetItem]"):
         """Walk tree, replace existing items, and remove invalid items."""
         existing_uuids = set()
 
@@ -413,14 +453,14 @@ class ContainerTreeWidget(QFrame):
                     self.tree_widget.takeTopLevelItem(index)
         return existing_uuids
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str):
         """Forward all other attributes to tree_widget for compatibility."""
         return getattr(self.tree_widget, name)
 
-    def addItem(self, item):
+    def addItem(self, item: QTreeWidgetItem):
         self.tree_widget.addTopLevelItem(item)
 
-    def create_group(self, name: str, insert_index: int = None):
+    def create_group(self, name: str, insert_index: int | None = None):
         """Create a new group at the root level.
 
         Parameters
@@ -438,7 +478,7 @@ class ContainerTreeWidget(QFrame):
         group_item.setExpanded(True)
         return group_item
 
-    def _on_item_clicked(self, item, column):
+    def _on_item_clicked(self, item: QTreeWidgetItem, column: int):
         """Handle item clicks - toggle expand/collapse for groups and select children."""
         if not isinstance(item, GroupTreeWidgetItem):
             return
@@ -452,7 +492,7 @@ class ContainerTreeWidget(QFrame):
             item.update_icon(item.isExpanded())
         self._select_group_children(item)
 
-    def _select_group_children(self, group_item):
+    def _select_group_children(self, group_item: QTreeWidgetItem):
         """Select all children of a group and the group itself.
 
         Parameters
@@ -478,7 +518,9 @@ class ContainerTreeWidget(QFrame):
         self._set_selection(items_to_select, selection_flag)
 
     def _set_selection(
-        self, items, selection_flag=QItemSelectionModel.SelectionFlag.ClearAndSelect
+        self,
+        items: Sequence[QTreeWidgetItem],
+        selection_flag: QItemSelectionModel.SelectionFlag = QItemSelectionModel.SelectionFlag.ClearAndSelect,
     ):
         """
         Set selection to specific items.
@@ -505,7 +547,7 @@ class ContainerTreeWidget(QFrame):
     def set_selection(
         self,
         uuids: list[str],
-        selection_flag=QItemSelectionModel.SelectionFlag.ClearAndSelect,
+        selection_flag: QItemSelectionModel.SelectionFlag = QItemSelectionModel.SelectionFlag.ClearAndSelect,
     ):
         """
         Set selection to specific items.
@@ -531,7 +573,7 @@ class ContainerTreeWidget(QFrame):
 class GroupTreeWidgetItem(QTreeWidgetItem):
     """Special tree widget item representing a group."""
 
-    def __init__(self, name: str, parent=None):
+    def __init__(self, name: str, parent: QTreeWidget | QTreeWidgetItem | None = None):
         super().__init__(parent, [name])
         self.group_name = name
 
@@ -551,7 +593,7 @@ class GroupTreeWidgetItem(QTreeWidgetItem):
         name = "ph.caret-down" if expanded else "ph.caret-right"
         self.setIcon(0, _icon_factory(name, role="muted"))
 
-    def setData(self, column, role, value):
+    def setData(self, column: int, role: int, value: Any):
         """Update group_name when text is changed."""
         if role == Qt.ItemDataRole.EditRole:
             self.group_name = value
@@ -578,12 +620,12 @@ class StyledTreeWidgetItem(QTreeWidgetItem):
 
     def __init__(
         self,
-        text=None,
-        visible=True,
-        metadata=None,
-        parent=None,
-        editable=False,
-        geometry=None,
+        text: str | None = None,
+        visible: bool = True,
+        metadata: dict | None = None,
+        parent: QTreeWidget | QTreeWidgetItem | None = None,
+        editable: bool = False,
+        geometry: "Geometry | None" = None,
     ):
 
         self._geometry = geometry
@@ -629,7 +671,7 @@ class StyledTreeWidgetItem(QTreeWidgetItem):
 
         self.set_visible(other.visible)
 
-    def update_icon(self, visible):
+    def update_icon(self, visible: bool):
         """Update the item icon based on type and visibility."""
         self.visible = visible
 
@@ -649,13 +691,13 @@ class StyledTreeWidgetItem(QTreeWidgetItem):
         icon = _icon_factory(icon_name, color=color, scale_factor=0.85)
         self.setIcon(0, icon)
 
-    def set_visible(self, visible):
+    def set_visible(self, visible: bool):
         """Update visibility state and icon."""
         self.update_icon(visible)
         foreground = self.original_color if visible else QColor(Colors.TEXT_MUTED)
         self.setForeground(0, foreground)
 
-    def text(self, column=0):
+    def text(self, column: int = 0):
         return super().text(column)
 
     def setData(self, *args):
@@ -689,10 +731,135 @@ class StyledTreeWidgetItem(QTreeWidgetItem):
         return super().data(index, column)
 
 
+class SessionTreeItem(QTreeWidgetItem):
+    """Row of the session list."""
+
+
+class _DefectNotifier(QObject):
+    checked = Signal()
+    unchecked = Signal(str)
+
+
+_pending_checks: set[int] = set()
+_unchecked: set[int] = set()
+_notifier: _DefectNotifier | None = None
+
+
+def _defect_notifier() -> _DefectNotifier:
+    global _notifier
+    if _notifier is None:
+        _notifier = _DefectNotifier()
+    return _notifier
+
+
+def _check_arrays(vertices: "np.ndarray", faces: "np.ndarray") -> list["MeshDefect"]:
+    """Check a mesh in a worker; a failure counts as nothing found."""
+    from ..meshing.defects.check import check_mesh
+
+    try:
+        return check_mesh(vertices, faces)
+    except Exception:
+        logging.getLogger(__name__).exception("Checking a mesh failed")
+        return []
+
+
+def _check_in_background(model: "TriangularMesh") -> None:
+    from .. import parallel
+
+    if id(model) in _pending_checks:
+        return None
+    _pending_checks.add(id(model))
+
+    def done(defects: list["MeshDefect"]) -> None:
+        _pending_checks.discard(id(model))
+        if model._defects is None:
+            model._defects = defects
+        _defect_notifier().checked.emit()
+        return None
+
+    # A worker process keeps the GUI responsive even where igl or Open3D hold
+    # the interpreter lock for seconds on large meshes.
+    parallel.submit_task(
+        "Check mesh", _check_arrays, done, model.vertices, model.triangles
+    )
+    return None
+
+
+def shown_defects(
+    model: object, background_faces: int = 25_000, max_faces: int = 5_000_000
+) -> list["MeshDefect"]:
+    """Return the defects of ``model`` whose kind is shown.
+
+    Parameters
+    ----------
+    model : object
+        A geometry's model; anything but a triangle mesh has no defects.
+    background_faces : int, optional
+        Meshes with more faces are checked in a worker job and show nothing
+        until it reports back, by default 25,000 (about 0.1 s on the GUI
+        thread).
+    max_faces : int, optional
+        Meshes with more faces are not checked, by default 5,000,000; the
+        check would need more memory than a workstation has.
+
+    Returns
+    -------
+    list of MeshDefect
+        Defects whose kind is ticked under Preferences > Mesh Check.
+    """
+    from ..meshing.defects.check import KINDS
+    from ..parametrization import TriangularMesh
+
+    if not isinstance(model, TriangularMesh):
+        return []
+    faces = len(model.triangles)
+    if model._defects is None and faces > max_faces:
+        if id(model) not in _unchecked:
+            _unchecked.add(id(model))
+            _defect_notifier().unchecked.emit(
+                f"Not checked for defects: {faces:,} faces"
+            )
+        return []
+    if model._defects is None and faces > background_faces:
+        _check_in_background(model)
+        return []
+    return [
+        defect
+        for defect in model.defects
+        if getattr(Settings.ui, KINDS[defect.kind].setting)
+    ]
+
+
+class _DefectIconClicks(QObject):
+    """Requests the defect card when the attention icon of a row is pressed."""
+
+    def __init__(self, container: "ContainerTreeWidget"):
+        super().__init__(container)
+        self.container = container
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() != QEvent.Type.MouseButtonPress:
+            return False
+        tree = self.container.tree_widget
+        pos = event.position().toPoint()
+        item = tree.itemAt(pos)
+        geometry = getattr(item, "_geometry", None)
+        if geometry is None:
+            return False
+        defects = shown_defects(geometry.model)
+        rect = tree.itemDelegate().icon_rect(
+            tree.visualItemRect(item), tree.indexFromItem(item)
+        )
+        if not defects or not rect.adjusted(-4, -4, 4, 4).contains(pos):
+            return False
+        self.container.defect_requested.emit(geometry)
+        return True
+
+
 class MetadataItemDelegate(QStyledItemDelegate):
     """Delegate for custom selection/hover painting."""
 
-    def __init__(self, parent=None, compact: bool = False):
+    def __init__(self, parent: QObject | None = None, compact: bool = False):
         super().__init__(parent)
         # Compact mode strips the left padding for embedded uses (e.g. option
         # blocks in dialogs); the default keeps a small breathing room.
@@ -703,17 +870,29 @@ class MetadataItemDelegate(QStyledItemDelegate):
         self._header_icon_size = 14
         self._item_icon_size = 20
 
-    def _icon_size_for(self, item) -> int:
+    def _icon_size_for(self, item: QTreeWidgetItem) -> int:
         return (
             self._item_icon_size
-            if isinstance(item, StyledTreeWidgetItem)
+            if isinstance(item, (StyledTreeWidgetItem, SessionTreeItem))
             else self._header_icon_size
         )
 
-    def _indent_for(self, index):
+    def _indent_for(self, index: QModelIndex):
         return self._child_indent if index.parent().isValid() else 0
 
-    def updateEditorGeometry(self, editor, option, index):
+    def icon_rect(self, rect: QRect, index: QModelIndex) -> QRect:
+        """Rectangle of the leading icon within a row."""
+        size = self._icon_size_for(self.parent().itemFromIndex(index))
+        return QRect(
+            rect.left() + self._pad + self._indent_for(index),
+            rect.top() + (rect.height() - size) // 2,
+            size,
+            size,
+        )
+
+    def updateEditorGeometry(
+        self, editor: QWidget, option: QStyleOptionViewItem, index: QModelIndex
+    ):
         tree_widget = self.parent()
         item = tree_widget.itemFromIndex(index)
         icon_size = self._icon_size_for(item)
@@ -723,7 +902,9 @@ class MetadataItemDelegate(QStyledItemDelegate):
         text_left = self._pad + icon_size + 4 if has_icon else self._pad
         editor.setGeometry(option.rect.adjusted(text_left + indent - 4, 2, 0, -2))
 
-    def paint(self, painter, option, index):
+    def paint(
+        self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex
+    ):
         tree_widget = self.parent()
         item = tree_widget.itemFromIndex(index)
 
@@ -759,15 +940,15 @@ class MetadataItemDelegate(QStyledItemDelegate):
 
         icon_size = self._icon_size_for(item)
         icon = index.data(Qt.ItemDataRole.DecorationRole)
+        geometry = getattr(item, "_geometry", None)
+        if geometry is not None and shown_defects(geometry.model):
+            name = "ph.warning-circle"
+            if getattr(tree_widget, "active_defect_geometry", None) is geometry:
+                name = "ph.warning-circle-fill"
+            icon = _icon_factory(name, color=Colors.WARNING)
         has_icon = icon and not icon.isNull()
         if has_icon:
-            icon_rect = QRect(
-                option.rect.left() + pad + indent,
-                option.rect.top() + (option.rect.height() - icon_size) // 2,
-                icon_size,
-                icon_size,
-            )
-            icon.paint(painter, icon_rect)
+            icon.paint(painter, self.icon_rect(option.rect, index))
 
         painter.save()
         painter.setFont(option.font)
@@ -792,7 +973,7 @@ class MetadataItemDelegate(QStyledItemDelegate):
 
 
 class _SessionHeader(QWidget):
-    """Icon action bar for session management, sits below the session list."""
+    """Action bar for session management, sits below the session list."""
 
     _BTN_QSS = """
         QPushButton {{
@@ -812,7 +993,9 @@ class _SessionHeader(QWidget):
         QPushButton:focus {{ outline: none; }}
     """
 
-    def __init__(self, session_widget, parent=None):
+    def __init__(
+        self, session_widget: "SessionListWidget", parent: QWidget | None = None
+    ):
         super().__init__(parent)
         self._session_widget = session_widget
 
@@ -824,56 +1007,69 @@ class _SessionHeader(QWidget):
         lay.setContentsMargins(0, 2, 0, 4)
         lay.setSpacing(4)
 
-        self._add_btn = QPushButton()
+        self._add_btn = QPushButton(" Add")
         self._add_btn.setIcon(icon("ph.plus", role="muted"))
         self._add_btn.setFixedHeight(h)
         self._add_btn.setToolTip("Add session files")
         self._add_btn.clicked.connect(session_widget.add_sessions)
-        lay.addWidget(self._add_btn, 1)
+        lay.addWidget(self._add_btn)
+        lay.addStretch(1)
 
-        self._save_btn = QPushButton()
-        self._save_btn.setIcon(icon("ph.floppy-disk", role="muted"))
-        self._save_btn.setFixedHeight(h)
-        self._save_btn.setToolTip("Save current session")
-        self._save_btn.clicked.connect(session_widget.save_current)
-        lay.addWidget(self._save_btn, 1)
+        self._menu_btn = QPushButton("All sessions")
+        self._menu_btn.setIcon(icon("ph.caret-up", role="muted"))
+        self._menu_btn.setIconSize(QSize(12, 12))
+        # Puts the caret after the label, as on the other buttons whose menu opens upward.
+        self._menu_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self._menu_btn.setFixedHeight(h)
+        self._menu_btn.setToolTip("Actions and options for every listed session")
+        self._menu_btn.clicked.connect(self._show_menu)
+        lay.addWidget(self._menu_btn)
 
-        self._reload_btn = QPushButton()
-        self._reload_btn.setIcon(icon("ph.arrow-counter-clockwise", role="muted"))
-        self._reload_btn.setFixedHeight(h)
-        self._reload_btn.setToolTip("Reload current session")
-        self._reload_btn.clicked.connect(session_widget.reload_current)
-        lay.addWidget(self._reload_btn, 1)
-
-        self._auto_save_toggle = QPushButton()
-        self._auto_save_toggle.setCheckable(True)
-        self._auto_save_toggle.setChecked(True)
-        self._auto_save_toggle.setFixedHeight(h)
-        self._auto_save_toggle.setToolTip("Auto-save when switching sessions")
-        self._auto_save_toggle.toggled.connect(self._on_auto_save_toggled)
-        self._update_auto_save_icon()
-        lay.addWidget(self._auto_save_toggle, 1)
-
-        self._clear_btn = QPushButton()
-        self._clear_btn.setIcon(icon("ph.trash", role="muted"))
-        self._clear_btn.setFixedHeight(h)
-        self._clear_btn.setToolTip("Clear all sessions")
-        self._clear_btn.clicked.connect(
-            lambda: session_widget.clear_sessions_with_prompt()
-        )
-        lay.addWidget(self._clear_btn, 1)
-
+        self._menu = self._build_menu()
         self._apply_btn_style()
 
-    def _on_auto_save_toggled(self, checked):
+    def _build_menu(self):
+        menu = style_popup(CheckableMenu())
+
+        link = menu.addAction("Link tomograms…")
+        link.triggered.connect(self._session_widget.link_tomograms_requested)
+
+        add = menu.addAction("Add files…")
+        add.triggered.connect(self._session_widget.add_to_sessions_requested)
+        menu.addSeparator()
+
+        auto_save = menu.addAction("Auto-save on switch")
+        auto_save.setCheckable(True)
+        auto_save.setChecked(self._session_widget._auto_save)
+        auto_save.toggled.connect(self._on_auto_save_toggled)
+
+        load_tomogram = menu.addAction("Load tomogram on switch")
+        load_tomogram.setCheckable(True)
+        load_tomogram.setChecked(Settings.ui.load_linked_tomogram)
+        load_tomogram.toggled.connect(self._on_load_tomogram_toggled)
+        menu.addSeparator()
+
+        clear = menu.addAction(
+            _icon_factory("ph.trash", role="muted"), "Remove all from list"
+        )
+        clear.triggered.connect(
+            lambda: self._session_widget.clear_sessions_with_prompt()
+        )
+        return menu
+
+    def _action(self, text: str):
+        return next(a for a in self._menu.actions() if a.text() == text)
+
+    def _show_menu(self):
+        top_left = self._menu_btn.mapToGlobal(QPoint(0, 0))
+        button_rect = QRect(top_left, self._menu_btn.size())
+        self._menu.exec(menu_pos_above(button_rect, self._menu.sizeHint()))
+
+    def _on_auto_save_toggled(self, checked: bool):
         self._session_widget._auto_save = checked
-        self._update_auto_save_icon()
 
-    def _update_auto_save_icon(self):
-        from ..icons import icon
-
-        role = "primary" if self._auto_save_toggle.isChecked() else "muted"
-        self._auto_save_toggle.setIcon(icon("ph.arrows-clockwise", role=role))
+    def _on_load_tomogram_toggled(self, checked: bool):
+        Settings.ui.load_linked_tomogram = checked
 
     def _apply_btn_style(self):
         qss = self._BTN_QSS.format(
@@ -883,32 +1079,59 @@ class _SessionHeader(QWidget):
             hover=Colors.BG_HOVER,
             pressed=Colors.BG_PRESSED,
         )
-        for btn in (
-            self._add_btn,
-            self._save_btn,
-            self._reload_btn,
-            self._auto_save_toggle,
-            self._clear_btn,
-        ):
+        for btn in (self._add_btn, self._menu_btn):
             btn.setStyleSheet(qss)
 
     def _on_theme_changed(self):
         self._apply_btn_style()
-        self._update_auto_save_icon()
         from ..icons import icon
 
         self._add_btn.setIcon(icon("ph.plus", role="muted"))
-        self._save_btn.setIcon(icon("ph.floppy-disk", role="muted"))
-        self._reload_btn.setIcon(icon("ph.arrow-counter-clockwise", role="muted"))
-        self._clear_btn.setIcon(icon("ph.trash", role="muted"))
+        self._menu_btn.setIcon(icon("ph.caret-up", role="muted"))
+        self._action("Remove all from list").setIcon(icon("ph.trash", role="muted"))
+
+
+def confirm_session_overwrite(parent: QWidget, source: str) -> bool:
+    """Ask before a legacy ``.pickle`` save replaces an existing ``.mosaic``.
+
+    Parameters
+    ----------
+    parent : QWidget
+        Parent of the dialog.
+    source : str
+        Path the caller wants to save to.
+
+    Returns
+    -------
+    bool
+        True if the save may proceed.
+    """
+    if not source.lower().endswith(".pickle"):
+        return True
+
+    target = session_save_path(source)
+    if not os.path.exists(target):
+        return True
+
+    reply = MosaicMessageBox.question(
+        parent,
+        "Overwrite Session",
+        f"Overwrite {os.path.basename(target)}?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return reply == QMessageBox.StandardButton.Yes
 
 
 class SessionListWidget(QWidget):
     """Sidebar-integrated session list for batch navigation."""
 
     load_requested = Signal(str)
+    session_path_changed = Signal(str, str)
+    link_tomograms_requested = Signal()
+    add_to_sessions_requested = Signal()
 
-    def __init__(self, cdata, parent=None):
+    def __init__(self, cdata: "MosaicData", parent: QWidget | None = None):
         super().__init__(parent)
         self._cdata = cdata
         self.session_files = []
@@ -942,8 +1165,10 @@ class SessionListWidget(QWidget):
         self._layout.addWidget(self._tree, 1)
         self._layout.addWidget(self._header)
 
-    def set_sessions(self, filepaths):
-        self.session_files = sorted(filepaths, key=natural_sort_key)
+    def set_sessions(self, filepaths: Sequence[str]):
+        self.session_files = prefer_mosaic_sessions(
+            sorted(filepaths, key=natural_sort_key)
+        )
         self.current_index = -1
         self._rebuild_items()
 
@@ -952,7 +1177,7 @@ class SessionListWidget(QWidget):
             self,
             "Add Session Files",
             "",
-            "Session Files (*.pickle)",
+            "Session Files (*.mosaic *.pickle)",
         )
         if not filepaths:
             return None
@@ -962,17 +1187,20 @@ class SessionListWidget(QWidget):
             if fp not in existing:
                 self.session_files.append(fp)
                 existing.add(fp)
-        self.session_files.sort(key=natural_sort_key)
+        self.session_files = prefer_mosaic_sessions(
+            sorted(self.session_files, key=natural_sort_key)
+        )
         self._rebuild_items()
 
     def clear_sessions(self):
-        if self._auto_save and self._session_modified:
-            self.save_current()
+        if self._auto_save and self._session_modified and not self.save_current():
+            return None
+
         self.session_files.clear()
         self.current_index = -1
         self._rebuild_items()
 
-    def set_current(self, filepath):
+    def set_current(self, filepath: str):
         try:
             self.current_index = self.session_files.index(filepath)
         except ValueError:
@@ -981,25 +1209,47 @@ class SessionListWidget(QWidget):
 
     def save_current(self):
         if self.current_index < 0 or self.current_index >= len(self.session_files):
-            return None
-        filepath = self.session_files[self.current_index]
-        self._cdata.to_file(filepath)
+            return True
+        if not self._save_to(self.session_files[self.current_index]):
+            return False
+
         self._session_modified = False
+        return True
 
-    def reload_current(self):
-        if self.current_index < 0:
-            return None
+    def replace_paths(self, mapping: Mapping[str, str]):
+        """Swap list entries using an old to new mapping."""
+        current = None
+        if 0 <= self.current_index < len(self.session_files):
+            current = self.session_files[self.current_index]
 
-        reply = MosaicMessageBox.question(
-            self,
-            "Discard Changes",
-            "Reload the current session and discard all unsaved changes?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            filepath = self.session_files[self.current_index]
-            self.load_requested.emit(filepath)
+        mapped = [mapping.get(x, x) for x in self.session_files]
+        self.session_files = list(dict.fromkeys(mapped))
+        if current is not None:
+            self.current_index = self.session_files.index(mapping.get(current, current))
+        self._rebuild_items()
+
+        for old, new in mapping.items():
+            if old != new:
+                self.session_path_changed.emit(old, new)
+        return None
+
+    def mark_saved(self, filepath: str):
+        """Clear the modified flag if ``filepath`` is the current session."""
+        if (
+            0 <= self.current_index < len(self.session_files)
+            and self.session_files[self.current_index] == filepath
+        ):
+            self._session_modified = False
+        return None
+
+    def _save_to(self, filepath: str):
+        if not confirm_session_overwrite(self, filepath):
+            return False
+
+        written = self._cdata.to_file(filepath)
+        if written != filepath:
+            self.replace_paths({filepath: written})
+        return True
 
     def activate(self):
         if self._active:
@@ -1020,7 +1270,7 @@ class SessionListWidget(QWidget):
         except (TypeError, RuntimeError):
             pass
 
-    def filter_items(self, text):
+    def filter_items(self, text: str):
         lower = text.lower()
         for item in self._items:
             name = strip_filepath(item.data(0, Qt.ItemDataRole.UserRole)).lower()
@@ -1035,9 +1285,8 @@ class SessionListWidget(QWidget):
             return True
 
         if self._auto_save and self._active:
-            filepath = self.session_files[self.current_index]
-            self._cdata.to_file(filepath)
-            self._session_modified = False
+            if not self.save_current():
+                return False
             return True
 
         reply = MosaicMessageBox.question(
@@ -1051,14 +1300,13 @@ class SessionListWidget(QWidget):
         )
         if reply == QMessageBox.StandardButton.Cancel:
             return False
-        if reply == QMessageBox.StandardButton.Save:
-            filepath = self.session_files[self.current_index]
-            self._cdata.to_file(filepath)
+        if reply == QMessageBox.StandardButton.Save and not self.save_current():
+            return False
 
         self._session_modified = False
         return True
 
-    def remove_session(self, index):
+    def remove_session(self, index: int):
         """Remove a single session by index. Prompts to save if removing the active session."""
         if index < 0 or index >= len(self.session_files):
             return None
@@ -1100,9 +1348,9 @@ class SessionListWidget(QWidget):
 
         from ..icons import icon as _icon
 
-        file_icon = _icon("ph.compass", role="muted", scale_factor=0.85)
+        file_icon = _icon("ph.file", role="muted", scale_factor=0.85)
         for i, filepath in enumerate(self.session_files):
-            item = QTreeWidgetItem([strip_filepath(filepath)])
+            item = SessionTreeItem([strip_filepath(filepath)])
             item.setData(0, Qt.ItemDataRole.UserRole, filepath)
             item.setIcon(0, file_icon)
             self._tree.addTopLevelItem(item)
@@ -1117,30 +1365,25 @@ class SessionListWidget(QWidget):
             self._items[self.current_index].setSelected(True)
         self._tree.blockSignals(False)
 
-    def _on_item_clicked(self, item):
+    def _on_item_clicked(self, item: SessionTreeItem):
         if (index := self._tree.indexOfTopLevelItem(item)) == self.current_index:
             return None
 
-        if self._auto_save and self._session_modified:
-            self.save_current()
+        if self._auto_save and self._session_modified and not self.save_current():
+            return None
+
         self.current_index = index
         self._update_highlight()
-        filepath = item.data(0, Qt.ItemDataRole.UserRole)
+        filepath = self.session_files[index]
         self.load_requested.emit(filepath)
         self._session_modified = False
 
-    def _on_context_menu(self, pos):
+    def _on_context_menu(self, pos: QPoint):
         if (item := self._tree.itemAt(pos)) is None:
             return None
 
         index = self._tree.indexOfTopLevelItem(item)
-        menu = QMenu(self.window())
-        menu.setWindowFlags(
-            menu.windowFlags()
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.NoDropShadowWindowHint
-        )
-        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        menu = style_popup(QMenu(self.window()))
         remove_action = menu.addAction("Remove from list")
         action = menu.exec(self._tree.viewport().mapToGlobal(pos))
         if action == remove_action:

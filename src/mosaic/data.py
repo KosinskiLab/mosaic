@@ -1,17 +1,20 @@
 """
-Implements MosaicData, which is responsible for tracking overall
-application state and mediating interaction between segmentations
-and parametrizations.
-
-Wraps :class:`~mosaic.commands.session.Session` with Qt interactors
-for GUI-driven workflows.
+Application state that wraps a headless session with the GUI's interactors.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
+import json
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
 from .undo import STACK
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike
+    from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
 __all__ = ["MosaicData"]
 
@@ -25,7 +28,7 @@ class MosaicData:
         VTK widget instance for 3D visualization.
     """
 
-    def __init__(self, vtk_widget):
+    def __init__(self, vtk_widget: "QVTKRenderWindowInteractor"):
         super().__init__()
         from .commands.session import Session
         from .interactor import DataContainerInteractor
@@ -42,7 +45,12 @@ class MosaicData:
         self.viewport = ViewportInteractor(vtk_widget, [self.data, self.models])
 
     def open_file(
-        self, filename, offset=0, scale=1, sampling_rate=1, segmentation=False
+        self,
+        filename: str,
+        offset: "ArrayLike" = 0,
+        scale: "ArrayLike" = 1,
+        sampling_rate: "ArrayLike" = 1,
+        segmentation: bool = False,
     ):
         """Open a file and register new geometries with the GUI."""
         data_container = self.data.container
@@ -74,7 +82,7 @@ class MosaicData:
         return self._session.metadata.get("shape")
 
     @shape.setter
-    def shape(self, value):
+    def shape(self, value: "ArrayLike | None"):
         if value is None:
             self._session.metadata.pop("shape", None)
         else:
@@ -84,7 +92,9 @@ class MosaicData:
     def physical_shape(self):
         return self._session.metadata.get("physical_shape")
 
-    def register_session_hook(self, collect, restore):
+    def register_session_hook(
+        self, collect: Callable[[], dict], restore: Callable[[dict], object]
+    ):
         """Register callbacks for session save/load.
 
         Parameters
@@ -98,40 +108,41 @@ class MosaicData:
         """
         self._session_hooks.append((collect, restore))
 
-    def to_file(self, filename: str, sections: dict = None):
-        """Save current application state to file."""
+    def to_file(self, filename: str, sections: dict | None = None) -> str:
+        """Save current application state to file and return the path written."""
         self._session._data_tree = self.data.data_list.to_state()
         self._session._models_tree = self.models.data_list.to_state()
 
-        if not filename.endswith(".pickle"):
-            if sections is None:
-                sections = {}
+        if sections is None:
+            sections = {}
 
-            if self.thumbnail_provider is not None:
-                try:
-                    thumb = self.thumbnail_provider()
-                    if thumb is not None:
-                        sections["thumbnail"] = ("png", thumb)
-                except Exception:
-                    pass
+        if self.thumbnail_provider is not None:
+            try:
+                thumb = self.thumbnail_provider()
+                if thumb is not None:
+                    sections["thumbnail"] = ("png", thumb)
+            except Exception:
+                pass
 
-            meta = {}
-            for collect, _ in self._session_hooks:
-                try:
-                    result = collect()
-                    if result:
-                        meta.update(result)
-                except Exception:
-                    pass
-            if meta:
-                import json
+        file_sections = self._session._file_sections
+        base = file_sections.get("meta")
+        meta = json.loads(base[1]) if base is not None else {}
+        for collect, _ in self._session_hooks:
+            try:
+                meta.update(collect() or {})
+            except Exception:
+                pass
 
-                sections["meta"] = (
-                    "json",
-                    json.dumps(meta, separators=(",", ":")).encode("utf-8"),
-                )
+        meta = {k: v for k, v in meta.items() if v is not None}
+        if meta:
+            sections["meta"] = (
+                "json",
+                json.dumps(meta, separators=(",", ":")).encode("utf-8"),
+            )
+        else:
+            file_sections.pop("meta", None)
 
-        self._session.save_session(filename, sections=sections)
+        return self._session.save_session(filename, sections=sections)
 
     def load_session(self, filename: str):
         """Load application state from file."""
@@ -141,12 +152,13 @@ class MosaicData:
         # so we only refresh the trees from the restored state.
         self.data.update(tree_state=self._session._data_tree)
         self.models.update(tree_state=self._session._models_tree)
+        # Default mode would overwrite colors saved with the session.
+        if self.viewport.coloring_mode == "entity":
+            self.viewport.set_coloring_mode("entity")
 
         meta_entry = self._session._file_sections.get("meta")
         meta = {}
         if meta_entry is not None:
-            import json
-
             meta = json.loads(meta_entry[1])
 
         for _, restore in self._session_hooks:
@@ -165,13 +177,14 @@ class MosaicData:
         self.data.clear()
         self.models.clear()
         STACK.clear()
+        self._session._file_sections = {}
 
     def refresh_lod(self):
-        """Shortcut for :meth:`ViewportInteractor.refresh_lod`."""
+        """Shortcut for :meth:`~mosaic.viewport.ViewportInteractor.refresh_lod`."""
         return self.viewport.refresh_lod()
 
     def format_datalist(
-        self, type="data", mesh_only: bool = False, selected: bool = False
+        self, type: str = "data", mesh_only: bool = False, selected: bool = False
     ):
         """Format data list for dialog display."""
         if mesh_only and type != "models":
@@ -200,7 +213,7 @@ class MosaicData:
             ret.append((geometry._meta.get("name", ""), geometry))
         return ret
 
-    def get_tree_state(self, type="data"):
+    def get_tree_state(self, type: str = "data"):
         """Get the tree state (group structure) for a container."""
         if type == "models":
             return self.models.data_list.to_state()

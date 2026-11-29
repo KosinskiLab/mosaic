@@ -6,28 +6,55 @@ Copyright (c) 2024-2026 European Molecular Biology Laboratory
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
-from qtpy.QtCore import QCoreApplication, QEvent, QPoint, Qt, QTimer
-from qtpy.QtGui import QColor, QCursor, QPainter, QPen
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
+
+from qtpy.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QRect,
+    QSize,
+    Qt,
+    QTimer,
+)
+from qtpy.QtGui import (
+    QColor,
+    QCursor,
+    QEnterEvent,
+    QPaintEvent,
+    QShowEvent,
+)
 from qtpy.QtWidgets import (
     QApplication,
     QHBoxLayout,
+    QMenu,
     QPushButton,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..icons import icon
-from ..stylesheets import Typography
+from ..stylesheets import Colors, Typography, _get_resource_path
+from .dock import menu_pos_above, style_popup
 from .segmented_control import SegmentedControl
+from .viewport_hud import ViewportHUD, paint_hud_panel
 from .volume_viewer import VolumeViewer
 
-_ICON = "#d4d4d8"
+if TYPE_CHECKING:
+    from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
+
+    from .sliders import DualHandleSlider
+    from .vtk_widgets import LegendWidget
+
+_ICON = Colors.LIGHT["BORDER_HOVER"]
 _BTN = 28
 
 _MAX_PILL_WIDTH = 720
 
 _STRIP_STYLE = f"""
-QPushButton {{
+QPushButton, QToolButton {{
     background: rgba(255, 255, 255, 0.07);
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 4px;
@@ -35,11 +62,13 @@ QPushButton {{
     padding: 2px 8px;
     font-size: {Typography.SMALL}px;
 }}
-QPushButton:hover {{
+QPushButton:hover, QToolButton:hover {{
     background: rgba(255, 255, 255, 0.14);
     border-color: rgba(255, 255, 255, 0.10);
 }}
-QPushButton:pressed {{ background: rgba(255, 255, 255, 0.19); }}
+QPushButton:pressed, QToolButton:pressed {{
+    background: rgba(255, 255, 255, 0.19);
+}}
 QPushButton:checked {{
     border: 1px solid rgba(255, 255, 255, 0.35);
     background: rgba(255, 255, 255, 0.10);
@@ -49,17 +78,20 @@ QPushButton:disabled {{
     background: rgba(255, 255, 255, 0.03);
     border-color: transparent;
 }}
-
-QPushButton#loadClose {{
-    padding: 3px 10px;
-    border-top-right-radius: 0; border-bottom-right-radius: 0;
-    border-right: none;
+QToolButton {{ padding-right: 22px; }}
+QToolButton::menu-button {{
+    width: 20px;
+    border: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.10);
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
 }}
-QPushButton#recentDrop {{
-    padding: 2px 4px;
-    border-top-left-radius: 0; border-bottom-left-radius: 0;
-    border-left: none;
-    min-width: 18px; max-width: 18px;
+QToolButton::menu-arrow {{
+    image: url('{_get_resource_path("spinbox-caret-up.svg")}');
+    width: 14px; height: 14px;
+}}
+QToolButton[recents="false"]::menu-arrow {{
+    image: url('{_get_resource_path("spinbox-caret-up-muted.svg")}');
 }}
 
 QComboBox {{
@@ -136,7 +168,7 @@ QLabel:disabled {{ color: rgba(255, 255, 255, 0.18); }}
 """
 
 
-def _icon_btn(name, tooltip, size=_BTN):
+def _icon_btn(name: str, tooltip: str, size: int = _BTN):
     btn = QPushButton()
     btn.setIcon(icon(name, color=_ICON))
     btn.setFixedSize(size, size)
@@ -144,7 +176,7 @@ def _icon_btn(name, tooltip, size=_BTN):
     return btn
 
 
-def _dark_dual_slider(slider):
+def _dark_dual_slider(slider: "DualHandleSlider"):
     """Re-theme a :class:`DualHandleSlider` for the dark HUD."""
     slider.setMinimumHeight(_BTN)
     slider.handle_size = 12
@@ -158,16 +190,35 @@ def _dark_dual_slider(slider):
     slider.border_disabled = QColor(255, 255, 255, 8)
 
 
+class _LoadButton(QToolButton):
+    """Load/Close button whose arrow opens the recent volumes upward."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+
+        self.recent_menu = style_popup(QMenu())
+        self.recent_menu.setToolTipsVisible(True)
+        self.recent_menu.installEventFilter(self)
+
+    def eventFilter(self, obj: QObject, event: QEvent):
+        if obj is self.recent_menu and event.type() == QEvent.Type.Show:
+            rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+            obj.move(menu_pos_above(rect, obj.size()))
+        return super().eventFilter(obj, event)
+
+
 class _ViewerStrip(QWidget):
     """A single volume viewer instance."""
 
-    _BG_IDLE = QColor(30, 32, 38, 160)
-    _BG_HOVER = QColor(36, 38, 46, 235)
-    _BORDER = QColor(255, 255, 255, 25)
-    _RADIUS = 6
-
     def __init__(
-        self, viewer, *, add_btn=False, remove_btn=False, hud=None, parent=None
+        self,
+        viewer: VolumeViewer,
+        *,
+        add_btn: bool = False,
+        remove_btn: bool = False,
+        hud: "VolumeViewerHUD | None" = None,
+        parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self.viewer = viewer
@@ -192,12 +243,9 @@ class _ViewerStrip(QWidget):
     def _restyle_viewer(self):
         v = self.viewer
 
-        v.open_button.setStyleSheet("")
-        v._path_combo.setStyleSheet("")
         v.slice_row.value_label.setStyleSheet("")
         v.gamma_row.value_label.setStyleSheet("")
 
-        v.open_button.hide()
         v.close_button.hide()
         v.orientation_selector.hide()
 
@@ -206,17 +254,13 @@ class _ViewerStrip(QWidget):
         v.auto_contrast_button.setIcon(icon("ph.magic-wand", color=_ICON))
         v.auto_contrast_button.setFixedSize(_BTN, _BTN)
 
-        v._path_combo.setToolTip("Recent volumes")
-        v._path_combo.setObjectName("splitRight")
-        v._path_combo.setFixedHeight(_BTN)
-
         _dark_dual_slider(v.contrast_slider)
 
         v.project_selector.currentTextChanged.connect(self._on_projection_changed)
 
         _orig = v.set_visibility
 
-        def _patched(visible, _f=_orig):
+        def _patched(visible: bool, _f: Callable[[bool], object] = _orig):
             _f(visible)
             icon_name = "ph.eye" if visible else "ph.eye-slash"
             v.visibility_button.setIcon(icon(icon_name, color=_ICON))
@@ -228,7 +272,7 @@ class _ViewerStrip(QWidget):
     def _on_theme_changed(self):
         _dark_dual_slider(self.viewer.contrast_slider)
 
-    def _build_layout(self, add_btn, remove_btn):
+    def _build_layout(self, add_btn: bool, remove_btn: bool):
         v = self.viewer
         main = QVBoxLayout(self)
         main.setContentsMargins(6, 6, 6, 6)
@@ -237,27 +281,14 @@ class _ViewerStrip(QWidget):
         row = QHBoxLayout()
         row.setSpacing(3)
 
-        self._load_close_btn = QPushButton("Load")
-        self._load_close_btn.setObjectName("loadClose")
-        self._load_close_btn.setFixedHeight(_BTN)
-        self._load_close_btn.setToolTip("Load volume")
-        self._load_close_btn.clicked.connect(self._on_load_close)
-        self._load_close_btn.setFixedWidth(60)
-
-        self._recent_btn = QPushButton()
-        self._recent_btn.setObjectName("recentDrop")
-        self._recent_btn.setIcon(icon("ph.caret-down", color=_ICON))
-        self._recent_btn.setFixedSize(22, _BTN)
-        self._recent_btn.setToolTip("Recent volumes")
-        self._recent_btn.clicked.connect(self._show_recent_menu)
-        v._path_combo.hide()
-
-        split = QHBoxLayout()
-        split.setSpacing(0)
-        split.setContentsMargins(0, 0, 0, 0)
-        split.addWidget(self._load_close_btn)
-        split.addWidget(self._recent_btn)
-        row.addLayout(split)
+        self._load_btn = _LoadButton()
+        self._load_btn.setText("Load")
+        self._load_btn.setToolTip("Load volume")
+        self._load_btn.setFixedSize(80, _BTN)
+        self._load_btn.clicked.connect(self._on_load_close)
+        v.recents_changed.connect(self._sync_recents)
+        self._sync_recents()
+        row.addWidget(self._load_btn)
 
         self._ori_seg = SegmentedControl(["X", "Y", "Z"], default=2)
         self._ori_seg.selectionChanged.connect(self._set_orientation)
@@ -317,17 +348,17 @@ class _ViewerStrip(QWidget):
     _PROJ_MAP = {"Off": "Off", "Clip +": "Project +", "Clip −": "Project -"}
     _PROJ_RMAP = {v: k for k, v in _PROJ_MAP.items()}
 
-    def _set_projection(self, label):
+    def _set_projection(self, label: str):
         combo_val = self._PROJ_MAP.get(label, "Off")
         self.viewer.project_selector.setCurrentText(combo_val)
 
-    def _on_projection_changed(self, text):
+    def _on_projection_changed(self, text: str):
         seg_label = self._PROJ_RMAP.get(text, "Off")
         idx = ["Off", "Clip +", "Clip −"].index(seg_label)
         self._proj_seg._select(idx)
 
     @staticmethod
-    def _restyle_segmented(seg, square=True):
+    def _restyle_segmented(seg: SegmentedControl, square: bool = True):
         """Apply dark-HUD colours to a :class:`SegmentedControl`."""
         n = len(seg._buttons)
         for i, btn in enumerate(seg._buttons):
@@ -372,42 +403,36 @@ class _ViewerStrip(QWidget):
         if self.viewer.volume is not None:
             self.viewer.close_button.click()
         else:
-            self.viewer.open_button.click()
+            self.viewer.open_volume()
+        return None
 
-    def _show_recent_menu(self):
-        from qtpy.QtWidgets import QMenu
+    def _sync_recents(self):
+        menu = self._load_btn.recent_menu
+        menu.clear()
+        for path, label in self.viewer.recents:
+            action = menu.addAction(
+                label, lambda p=path: self.viewer._load_from_path(p)
+            )
+            action.setToolTip(path)
+        has_recents = bool(self.viewer.recents)
+        self._load_btn.setMenu(menu if has_recents else None)
+        self._load_btn.setProperty("recents", "true" if has_recents else "false")
+        self._load_btn.style().polish(self._load_btn)
+        return None
 
-        combo = self.viewer._path_combo
-        if combo.count() == 0:
-            return None
-
-        menu = QMenu(self)
-        menu.setWindowFlags(
-            menu.windowFlags()
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.NoDropShadowWindowHint
-        )
-        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-
-        for i in range(combo.count()):
-            text = combo.itemText(i)
-            data = combo.itemData(i)
-            menu.addAction(text, lambda d=data: self.viewer._load_from_path(d))
-        menu.exec(self._recent_btn.mapToGlobal(self._recent_btn.rect().bottomLeft()))
-
-    def _set_orientation(self, axis):
+    def _set_orientation(self, axis: str):
         self.viewer.orientation_selector.setCurrentText(axis)
 
-    def _on_orientation_changed(self, text):
+    def _on_orientation_changed(self, text: str):
         self._ori_seg._select(["X", "Y", "Z"].index(text))
 
-    def enterEvent(self, event):
+    def enterEvent(self, event: QEnterEvent):
         self._leave_timer.stop()
         self._hovered = True
         self.update()
         super().enterEvent(event)
 
-    def leaveEvent(self, event):
+    def leaveEvent(self, event: QEvent):
         self._leave_timer.start()
         super().leaveEvent(event)
 
@@ -457,38 +482,20 @@ class _ViewerStrip(QWidget):
         self.viewer.slice_row.setEnabled(has_vol and is_2d)
         self._mode_btn.setEnabled(has_vol)
         if has_vol:
-            self._load_close_btn.setText("Close")
-            self._load_close_btn.setToolTip("Close volume")
+            self._load_btn.setText("Close")
+            self._load_btn.setToolTip("Close volume")
         else:
-            self._load_close_btn.setText("Load")
-            self._load_close_btn.setToolTip("Load volume")
+            self._load_btn.setText("Load")
+            self._load_btn.setToolTip("Load volume")
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = self.rect().adjusted(1, 1, -1, -1)
-        bg = self._BG_HOVER if self._hovered else self._BG_IDLE
-        p.setPen(Qt.NoPen)
-        p.setBrush(bg)
-        p.drawRoundedRect(r, self._RADIUS, self._RADIUS)
-        p.setPen(QPen(self._BORDER, 0.5))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(r, self._RADIUS, self._RADIUS)
-        p.end()
+    def paintEvent(self, event: QPaintEvent):
+        paint_hud_panel(self, self._hovered)
 
 
-class VolumeViewerHUD(QWidget):
+class VolumeViewerHUD(ViewportHUD):
     """Floating HUD managing one or more :class:`_ViewerStrip` pills.
 
-    Implemented as a frameless top-level ``Qt.Tool`` window with
-    ``WA_TranslucentBackground``.  Top-level ARGB windows are
-    composited reliably by X11 window managers, unlike ARGB child
-    widgets sitting under a native GL surface, which dead-lock the
-    compositor on our Linux setup.
-
-    The HUD is manually positioned at the bottom-centre of a tracked
-    viewport widget.  An event filter on the main window keeps the
-    HUD anchored when the window moves, resizes, or is minimised.
+    Anchored at the bottom centre of the viewport, see :class:`ViewportHUD`.
 
     Strip widths follow the data-model rule:
     ``min(viewport_width - 2*MARGIN_X, _MAX_PILL_WIDTH)``.
@@ -508,24 +515,15 @@ class VolumeViewerHUD(QWidget):
 
     _BOTTOM_MARGIN = 10
 
-    def __init__(self, vtk_widget, legend=None, parent=None):
-        # Top-level tool window, not a child of the VTK widget.  X11
-        # compositors composite ARGB top-level windows reliably even
-        # when ARGB native subwindows under a GL surface break.
+    def __init__(
+        self,
+        vtk_widget: "QVTKRenderWindowInteractor",
+        legend: "LegendWidget | None" = None,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
-        self.setWindowFlags(
-            self.windowFlags()
-            | Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.NoDropShadowWindowHint
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-
         self.vtk_widget = vtk_widget
         self.legend = legend
-        self._viewport_parent = None
-        self._top_window = None
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -551,74 +549,30 @@ class VolumeViewerHUD(QWidget):
 
         self.hide()
 
-    def attach_to_viewport(self, viewport_parent):
-        """Track the viewport so strips resize and the HUD follows it."""
-        self._viewport_parent = viewport_parent
-        viewport_parent.installEventFilter(self)
+    def anchor(self, viewport: QRect, size: QSize) -> QPoint:
+        return QPoint(
+            viewport.left() + (viewport.width() - size.width()) // 2,
+            viewport.top() + viewport.height() - size.height() - self._BOTTOM_MARGIN,
+        )
 
-        # self.parent() is the main window (passed in __init__); tracking
-        # it keeps the floating HUD anchored as the window changes
-        self._top_window = self.parent()
-        if self._top_window is not None:
-            self._top_window.installEventFilter(self)
+    def _on_viewport_resized(self):
         self._layout_strips()
 
-    def eventFilter(self, obj, event):
-        etype = event.type()
-        if obj is self._viewport_parent and etype == QEvent.Type.Resize:
-            self._layout_strips()  # also reposition
-        elif obj is self._top_window:
-            if etype in (
-                QEvent.Type.Move,
-                QEvent.Type.Resize,
-                QEvent.Type.WindowStateChange,
-            ):
-                self._reposition()
-            elif etype == QEvent.Type.Hide and self.isVisible():
-                self._was_visible = True
-                self.hide()
-            elif etype == QEvent.Type.Show and getattr(self, "_was_visible", False):
-                self._was_visible = False
-                self.show()
-        return super().eventFilter(obj, event)
-
-    def showEvent(self, event):
+    def showEvent(self, event: QShowEvent):
         super().showEvent(event)
         QTimer.singleShot(0, self._layout_strips)
 
-    def _reposition(self):
-        """Anchor the floating HUD to the bottom-centre of the viewport."""
-        if self._viewport_parent is None or not self.isVisible():
-            return None
-        vp = self._viewport_parent
-
-        # We delay to avoid cases like the HUD showing up on the wrong monitor
-        if vp.width() <= 0 or vp.height() <= 0:
-            return QTimer.singleShot(50, self._reposition)
-
-        # Invalidate + activate from the innermost widgets outward so
-        # each container sees fresh sizeHints from its children.
+    def _refresh_layout(self):
+        # Inner strips first so the HUD's layout sees their fresh size hints.
         for strip in [self._primary_strip] + self._strips:
             strip_layout = strip.layout()
             if strip_layout is not None:
                 strip_layout.invalidate()
                 strip_layout.activate()
-        hud_layout = self.layout()
-        if hud_layout is not None:
-            hud_layout.invalidate()
-            hud_layout.activate()
-        # Drain any LayoutRequest events that activate() may have posted.
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        super()._refresh_layout()
 
-        hint = self.sizeHint()
-        w = hint.width()
-        h = hint.height()
-        # Relax any stale minimum that would prevent shrinking back.
-        self.setMinimumSize(self.minimumSizeHint())
-        top_left = vp.mapToGlobal(QPoint(0, 0))
-        x = top_left.x() + (vp.width() - w) // 2
-        y = top_left.y() + vp.height() - h - self._BOTTOM_MARGIN
-        self.setGeometry(x, y, w, h)
+    def paintEvent(self, event: QPaintEvent):
+        return None
 
     def _layout_strips(self):
         """Size visible strips based on the viewport parent's width."""
@@ -661,17 +615,17 @@ class VolumeViewerHUD(QWidget):
     def recent_paths(self):
         return list(self._recent_paths)
 
-    def set_recent_paths(self, paths):
+    def set_recent_paths(self, paths: Sequence[str]):
         self._recent_paths = list(paths)[:5]
         self._update_all_menus()
 
-    def _on_volume_changed(self, viewer=None):
+    def _on_volume_changed(self, viewer: VolumeViewer | None = None):
         viewer = viewer or self.primary
         path = viewer.source_path
         if path and isinstance(path, str):
-            self._track_path(path)
+            self.track_path(path)
 
-    def _track_path(self, path):
+    def track_path(self, path: str):
         if path in self._recent_paths:
             self._recent_paths.remove(path)
         self._recent_paths.insert(0, path)
@@ -679,9 +633,9 @@ class VolumeViewerHUD(QWidget):
         self._update_all_menus()
 
     def _update_all_menus(self):
-        self.primary._rebuild_load_menu(self._recent_paths)
+        self.primary.set_recents(self._recent_paths)
         for strip in self._strips:
-            strip.viewer._rebuild_load_menu(self._recent_paths)
+            strip.viewer.set_recents(self._recent_paths)
 
     @property
     def additional_viewers(self):
@@ -697,7 +651,7 @@ class VolumeViewerHUD(QWidget):
             viewer.swap_volume(self.primary.volume)
 
         viewer.data_changed.connect(lambda v=viewer: self._on_volume_changed(v))
-        viewer._rebuild_load_menu(self._recent_paths)
+        viewer.set_recents(self._recent_paths)
 
         self._strips.append(strip)
         # Newest viewer on top, primary stays at the bottom.
@@ -714,7 +668,7 @@ class VolumeViewerHUD(QWidget):
             self.add_viewer()
             self._strips[-1].viewer.load_volume(path)
 
-    def remove_viewer(self, strip):
+    def remove_viewer(self, strip: _ViewerStrip):
         if strip not in self._strips:
             return None
         self._strips.remove(strip)

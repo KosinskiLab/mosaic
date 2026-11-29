@@ -39,15 +39,7 @@ Interaction Styles
 ==================
 .. currentmodule:: mosaic.styles
 
-The `styles` module provides specialized VTK interaction styles for advanced 3D editing and curve creation workflows.
-
-Mesh Editing
-~~~~~~~~~~~~
-.. autosummary::
-   :toctree: ../rst/
-   :nosignatures:
-
-   MeshEditInteractorStyle
+The `styles` module provides a VTK interaction style for curve creation.
 
 Curve Creation
 ~~~~~~~~~~~~~~

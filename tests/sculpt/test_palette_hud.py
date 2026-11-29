@@ -1,6 +1,7 @@
 """Tests for the sculpt palette HUD widget."""
 
 import pytest
+from qtpy.QtWidgets import QGridLayout
 
 from mosaic.widgets.sculpt_palette_hud import SculptPaletteHUD
 
@@ -15,7 +16,7 @@ def palette(qtbot):
 def test_palette_constructs(palette):
     assert palette is not None
     assert not palette.isVisible()
-    for tool in ("view", "grab", "smooth", "patch"):
+    for tool in ("erase", "grab", "smooth", "patch", "connect"):
         assert tool in palette._tool_buttons
         text = palette._tool_buttons[tool].text()
         assert tool.title() in text  # natural label
@@ -84,7 +85,18 @@ def test_set_strength_does_not_emit(palette, qtbot):
 
 def test_palette_defaults_to_view_tool(palette):
     assert palette.current_tool() == "view"
-    assert palette._tool_buttons["view"].isChecked()
+    assert not any(b.isChecked() for b in palette._tool_buttons.values())
+
+
+def test_palette_has_no_view_button(palette):
+    assert "view" not in palette._tool_buttons
+
+
+def test_viewing_unchecks_every_tool(palette):
+    palette.set_tool("grab")
+    palette.set_tool("view")
+    assert palette.current_tool() == "view"
+    assert not any(b.isChecked() for b in palette._tool_buttons.values())
 
 
 def test_set_radius_range_rescales_without_emitting(palette, qtbot):
@@ -107,3 +119,21 @@ def test_set_radius_range_ignores_invalid(palette):
     before_min = palette._radius_row.min_val
     palette.set_radius_range(10.0, 5.0)
     assert palette._radius_row.min_val == before_min
+
+
+def test_tools_fill_rows_of_three(palette):
+    ids = ("erase", "grab", "smooth", "patch", "connect")
+    grid = palette._tool_buttons["erase"].parentWidget().layout()
+    assert isinstance(grid, QGridLayout)
+    for index, tool in enumerate(ids):
+        item = grid.itemAtPosition(index // 3, index % 3)
+        assert item.widget() is palette._tool_buttons[tool]
+
+
+def test_radius_is_hidden_only_for_connect(palette):
+    palette.set_tool("connect")
+    assert palette._radius_row.isHidden()
+    palette.set_tool("erase")
+    assert not palette._radius_row.isHidden()
+    palette.set_tool("view")
+    assert not palette._radius_row.isHidden()

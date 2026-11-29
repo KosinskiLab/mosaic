@@ -9,11 +9,17 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 import sys
 import textwrap
 import warnings
+from os import PathLike
 from subprocess import run
 from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
+from numpy.typing import ArrayLike
+
+if TYPE_CHECKING:
+    import open3d
 
 __all__ = [
     "center_mesh",
@@ -24,13 +30,16 @@ __all__ = [
     "fill_mesh",
     "merge_meshes",
     "remesh",
+    "remove_faces",
     "scale",
     "to_open3d",
     "to_tsi",
 ]
 
 
-def to_open3d(vertices, faces, normals=None):
+def to_open3d(
+    vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray | None = None
+):
     import open3d as o3d
 
     ret = o3d.geometry.TriangleMesh()
@@ -43,21 +52,21 @@ def to_open3d(vertices, faces, normals=None):
     return ret
 
 
-def _compute_edge_lengths(filename):
+def _compute_edge_lengths(filename: str | PathLike[str]):
     import open3d as o3d
 
     mesh = o3d.io.read_triangle_mesh(filename)
     return compute_edge_lengths(mesh)
 
 
-def compute_edge_lengths(mesh) -> np.ndarray:
+def compute_edge_lengths(mesh: "open3d.geometry.TriangleMesh") -> np.ndarray:
     return _edge_lengths(
         vertices=np.asarray(mesh.vertices),
         faces=np.asarray(mesh.triangles),
     ).ravel()
 
 
-def _edge_lengths(vertices, faces):
+def _edge_lengths(vertices: np.ndarray, faces: np.ndarray):
     vertices = vertices[faces]
     edge_01 = np.linalg.norm(vertices[:, 1] - vertices[:, 0], axis=1)
     edge_02 = np.linalg.norm(vertices[:, 2] - vertices[:, 0], axis=1)
@@ -65,13 +74,76 @@ def _edge_lengths(vertices, faces):
     return np.column_stack([edge_01, edge_02, edge_12])
 
 
-def scale(mesh, scaling):
+def scale(mesh: "open3d.geometry.TriangleMesh", scaling: ArrayLike):
     vertices = np.multiply(np.asarray(mesh.vertices).copy(), scaling)
     triangles = np.asarray(mesh.triangles).copy()
     return to_open3d(vertices, triangles)
 
 
-def remesh(mesh, target_edge_length=None, n_iter=100, feature=None):
+def remove_faces(
+    vertices: np.ndarray, faces: np.ndarray, remove: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Drop faces and the vertices no remaining face uses.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    faces : np.ndarray
+        Triangles, shape (M, 3).
+    remove : np.ndarray
+        Boolean mask of the faces to drop, shape (M,).
+
+    Returns
+    -------
+    tuple of np.ndarray
+        New vertices, new faces, and the old index of each new vertex.
+    """
+    keep = faces[~remove]
+    kept = np.unique(keep)
+    remap = np.full(len(vertices), -1, dtype=np.int64)
+    remap[kept] = np.arange(len(kept))
+    return vertices[kept], remap[keep], kept
+
+
+def _orientation_conflicts(faces: np.ndarray) -> int:
+    """Count directed edges shared by two faces that disagree on orientation."""
+    if len(faces) == 0:
+        return 0
+    directed = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    keys = directed[:, 0] * (int(faces.max()) + 1) + directed[:, 1]
+    return len(keys) - len(np.unique(keys))
+
+
+def _nonmanifold_edges(faces: np.ndarray) -> bool:
+    """Whether any edge is shared by more than two faces."""
+    if len(faces) == 0:
+        return False
+    edges = np.sort(
+        np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), 1
+    )
+    keys = edges[:, 0] * (int(faces.max()) + 1) + edges[:, 1]
+    return bool((np.unique(keys, return_counts=True)[1] > 2).any())
+
+
+def _pillows(faces: np.ndarray) -> np.ndarray:
+    """Mask the faces that share all three vertices with another face."""
+    corners = np.sort(faces, axis=1)
+    order = np.lexsort(corners.T[::-1])
+    corners = corners[order]
+    same = (corners[1:] == corners[:-1]).all(axis=1)
+    pillow = np.zeros(len(faces), dtype=bool)
+    pillow[order[1:][same]] = True
+    pillow[order[:-1][same]] = True
+    return pillow
+
+
+def remesh(
+    mesh: "open3d.geometry.TriangleMesh",
+    target_edge_length: float | None = None,
+    n_iter: int = 100,
+    feature: np.ndarray | None = None,
+):
     """Remesh to target edge length using Botsch-Kobbelt isotropic remeshing.
 
     Parameters
@@ -86,6 +158,7 @@ def remesh(mesh, target_edge_length=None, n_iter=100, feature=None):
         Indices of feature vertices that are preserved and placed at the
         beginning of the output vertex array. Default is None.
     """
+    import igl
     from gpytoolbox import remesh_botsch
 
     mesh = mesh.remove_duplicated_vertices()
@@ -94,6 +167,15 @@ def remesh(mesh, target_edge_length=None, n_iter=100, feature=None):
 
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.triangles, dtype=np.int32)
+
+    if _orientation_conflicts(f) or not igl.is_vertex_manifold(f).all():
+        # remesh_botsch exhausts memory or segfaults on such meshes.
+        raise ValueError(
+            "Input mesh is not consistently oriented or has a non-manifold vertex"
+        )
+    if _pillows(f).any():
+        # Two faces over one triangle segfault remesh_botsch too.
+        raise ValueError("Input mesh has two faces over the same triangle")
 
     if target_edge_length is not None and target_edge_length <= 0:
         target_edge_length = None
@@ -109,7 +191,7 @@ def remesh(mesh, target_edge_length=None, n_iter=100, feature=None):
 def merge_meshes(
     vertices: list[np.ndarray],
     faces: list[np.ndarray],
-    normals: list[np.ndarray] = None,
+    normals: list[np.ndarray] | None = None,
 ):
     if len(vertices) != len(faces):
         raise ValueError("Length of vertex and face list needs to match.")
@@ -142,7 +224,13 @@ def merge_meshes(
     return np.asarray(mesh.vertices), np.asarray(mesh.triangles), out_normals
 
 
-def equilibrate_edges(mesh, lower_bound, upper_bound, steps=2000, **kwargs):
+def equilibrate_edges(
+    mesh: "open3d.geometry.TriangleMesh",
+    lower_bound: float,
+    upper_bound: float,
+    steps: int = 2000,
+    **kwargs,
+):
     default_args = {
         "bond_r": 2,
         "area_fraction": 1.2,
@@ -247,7 +335,11 @@ def equilibrate_edges(mesh, lower_bound, upper_bound, steps=2000, **kwargs):
     return ret
 
 
-def compute_scale_factor(mesh, lower_bound=1.0, upper_bound=1.7):
+def compute_scale_factor(
+    mesh: "open3d.geometry.TriangleMesh",
+    lower_bound: float = 1.0,
+    upper_bound: float = 1.7,
+):
     if lower_bound > upper_bound:
         raise ValueError("lower_bound larger than upper_bound.")
 
@@ -275,13 +367,17 @@ def compute_scale_factor(mesh, lower_bound=1.0, upper_bound=1.7):
     return scale_factor
 
 
-def compute_scale_factor_lower(mesh, lower_bound=1.05):
+def compute_scale_factor_lower(
+    mesh: "open3d.geometry.TriangleMesh", lower_bound: float = 1.05
+):
     edge_lengths = compute_edge_lengths(mesh)
     scale_factor = lower_bound / edge_lengths.min()
     return scale_factor
 
 
-def center_mesh(mesh, center: bool = True, margin=20):
+def center_mesh(
+    mesh: "open3d.geometry.TriangleMesh", center: bool = True, margin: int = 20
+):
     vertices = np.asarray(mesh.vertices)
 
     offset = 0
@@ -294,7 +390,7 @@ def center_mesh(mesh, center: bool = True, margin=20):
     return data, offset
 
 
-def to_tsi(vertices, faces, margin: int = 0) -> dict:
+def to_tsi(vertices: np.ndarray, faces: np.ndarray, margin: int = 0) -> dict:
     vertices = np.asarray(vertices)
     faces = np.asarray(faces)
 
@@ -318,7 +414,7 @@ def to_tsi(vertices, faces, margin: int = 0) -> dict:
     }
 
 
-def fill_mesh(vertices, triangles, voxel_size):
+def fill_mesh(vertices: np.ndarray, triangles: np.ndarray, voxel_size: float):
     """
     Fill the interior of a closed triangle mesh with regularly spaced points.
 

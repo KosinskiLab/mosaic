@@ -6,7 +6,9 @@ Copyright (c) 2024-2026 European Molecular Biology Laboratory
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
-from typing import Optional
+import warnings
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
@@ -36,10 +38,13 @@ from .utils import (
     statistical_outlier_removal,
 )
 
+if TYPE_CHECKING:
+    from .geometry import Geometry, GeometryData
+
 __all__ = ["GeometryOperations"]
 
 
-def _get_meta(geometry):
+def _get_meta(geometry: "Geometry | GeometryData"):
     name = geometry._meta.get("name", None)
     if name is None:
         return {}
@@ -106,7 +111,12 @@ def _get_meta(geometry):
         ),
     ),
 )
-def skeletonize(geometry, method: str = "core", sigma: float = 1.0, **kwargs):
+def skeletonize(
+    geometry: "Geometry | GeometryData",
+    method: str = "core",
+    sigma: float = 1.0,
+    **kwargs,
+):
     """
     Extract structural skeleton from point cloud.
 
@@ -191,6 +201,7 @@ def skeletonize(geometry, method: str = "core", sigma: float = 1.0, **kwargs):
                     description="Points within this radius are merged into one.",
                 ),
             ),
+            gui=False,
         ),
         Method(
             "Num Points",
@@ -205,6 +216,7 @@ def skeletonize(geometry, method: str = "core", sigma: float = 1.0, **kwargs):
                     description="Randomly selects this many points from the input.",
                 ),
             ),
+            gui=False,
         ),
         Method(
             "Center of Mass",
@@ -220,7 +232,9 @@ def skeletonize(geometry, method: str = "core", sigma: float = 1.0, **kwargs):
         ),
     ),
 )
-def downsample(geometry, method: str = "radius", **kwargs):
+def downsample(
+    geometry: "Geometry | GeometryData", method: str = "center_of_mass", **kwargs
+):
     """
     Downsample point cloud.
 
@@ -233,7 +247,7 @@ def downsample(geometry, method: str = "radius", **kwargs):
         - 'radius' : Uniform voxel grid downsampling
         - 'center_of_mass' : Replace nearby points by their centroid
         - 'number' : Random subsampling to target count
-        Default is 'radius'.
+        Default is 'center_of_mass'.
     **kwargs
         Additional arguments passed to the chosen method:
         - For 'radius': voxel_size parameter for open3d.voxel_down_sample
@@ -262,7 +276,8 @@ def downsample(geometry, method: str = "radius", **kwargs):
     elif method == "number":
         size = kwargs.get("size", 1000)
         size = min(size, points.shape[0])
-        keep = np.random.choice(range(points.shape[0]), replace=False, size=size)
+        rng = np.random.default_rng(0)
+        keep = rng.choice(points.shape[0], replace=False, size=size)
         points = points[keep]
         normals = normals[keep] if normals is not None else None
     elif method in ("center_of_mass", "center of mass"):
@@ -319,7 +334,7 @@ def downsample(geometry, method: str = "radius", **kwargs):
     ),
 )
 def sample(
-    geometry,
+    geometry: "Geometry | GeometryData",
     sampling: float,
     method: str,
     normal_offset: float = 0.0,
@@ -516,7 +531,7 @@ def sample(
     ),
 )
 def cluster(
-    geometry,
+    geometry: "Geometry | GeometryData",
     method: str,
     drop_noise: bool = False,
     use_points: bool = True,
@@ -660,7 +675,9 @@ def cluster(
         ),
     ),
 )
-def remove_outliers(geometry, method: str = "statistical", **kwargs):
+def remove_outliers(
+    geometry: "Geometry | GeometryData", method: str = "statistical", **kwargs
+):
     """
     Remove statistical outliers from point cloud.
 
@@ -729,7 +746,7 @@ def remove_outliers(geometry, method: str = "statistical", **kwargs):
     ),
 )
 def compute_normals(
-    geometry, method: str = "Compute", k: int = 15, **kwargs
+    geometry: "Geometry | GeometryData", method: str = "Compute", k: int = 15, **kwargs
 ) -> Optional:
     """
     Compute, flip, or remove point normals.
@@ -780,7 +797,7 @@ def compute_normals(
 
 
 @operation()
-def duplicate(geometry, **kwargs):
+def duplicate(geometry: "Geometry | GeometryData", **kwargs):
     """
     Duplicate a geometry.
 
@@ -800,7 +817,7 @@ def duplicate(geometry, **kwargs):
 @operation(
     common_params=(Param("visible", "bool", default=True),),
 )
-def visibility(geometry, visible: bool = True, **kwargs):
+def visibility(geometry: "Geometry | GeometryData", visible: bool = True, **kwargs):
     """
     Change geometry visibility.
 
@@ -902,7 +919,7 @@ def visibility(geometry, visible: bool = True, **kwargs):
         ),
     ),
 )
-def remesh(geometry, method: str, **kwargs):
+def remesh(geometry: "Geometry | GeometryData", method: str, **kwargs):
     """
     Remesh by edge length, vertex count, or subdivision.
 
@@ -931,7 +948,10 @@ def remesh(geometry, method: str, **kwargs):
     method = MethodRegistry.resolve_method("remesh", method)
     mesh = meshing.to_open3d(mesh.vertices.copy(), mesh.triangles.copy())
     if method == "edge_length" or method == "edge length":
-        mesh = meshing.remesh(mesh=mesh, **kwargs)
+        try:
+            mesh = meshing.remesh(mesh=mesh, **kwargs)
+        except ValueError as exc:
+            warnings.warn(f"Kept mesh without remeshing: {exc}")
     elif method == "vertex_clustering" or method == "vertex clustering":
         mesh = mesh.simplify_vertex_clustering(**kwargs)
     elif method == "subdivide":
@@ -1023,7 +1043,7 @@ def remesh(geometry, method: str, **kwargs):
         ),
     ),
 )
-def smooth(geometry, method: str, **kwargs):
+def smooth(geometry: "Geometry | GeometryData", method: str, **kwargs):
     """
     Smooth a triangle mesh.
 
@@ -1278,7 +1298,7 @@ def smooth(geometry, method: str, **kwargs):
         ),
     ),
 )
-def fit(geometry, method: str, **kwargs):
+def fit(geometry: "Geometry | GeometryData", method: str, **kwargs):
     """
     Fit a model to a point cloud.
 
@@ -1310,7 +1330,7 @@ def fit(geometry, method: str, **kwargs):
         If method is unsupported or point count is insufficient (<50).
     """
     from .geometry import GeometryData
-    from .parametrization import PARAMETRIZATION_TYPE
+    from .parametrization import PARAMETRIZATION_TYPE, TriangularMesh
 
     method = MethodRegistry.resolve_method("fit", method)
 
@@ -1347,6 +1367,8 @@ def fit(geometry, method: str, **kwargs):
             kwargs.setdefault("normals", geom_normals)
 
     fit = fit_object.fit(geometry.points, **kwargs)
+    if isinstance(fit, TriangularMesh):
+        fit.orient_outward()
     if hasattr(fit, "mesh"):
         new_points = fit.vertices
         normals = fit.compute_vertex_normals()
@@ -1367,7 +1389,12 @@ class GeometryOperations:
     """Registry for geometry operation functions."""
 
     @classmethod
-    def register(cls, operation_name: str, func, decorator=None):
+    def register(
+        cls,
+        operation_name: str,
+        func: Callable,
+        decorator: Callable[[Callable], Callable] | None = None,
+    ):
         """Register an operation function."""
         if decorator is not None:
             func = decorator(func)

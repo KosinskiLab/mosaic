@@ -10,9 +10,15 @@ import os
 import shlex
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
-from mosaic.pipeline.executor import compile_run, execute_run, generate_runs
+from mosaic.pipeline.executor import (
+    compile_run,
+    execute_run,
+    generate_runs,
+    run_complete,
+)
 
 
 def _run(operations, run_id="test", input_file="/data/input.star", input_params=None):
@@ -85,7 +91,7 @@ class TestCompileSaveExport:
             run_id="my_run",
         )
         line = compile_run(r)[1][1]
-        expected = os.path.join(str(tmp_path), "my_run.pickle")
+        expected = os.path.join(str(tmp_path), "my_run.mosaic")
         tokens = shlex.split(line)
         assert tokens == ["save", expected]
 
@@ -313,7 +319,7 @@ class TestGenerateRuns:
 class TestExecuteRun:
     def test_skip_complete(self, tmp_path):
         """When output already exists and skip_complete=True, execution is skipped."""
-        out_file = tmp_path / "test.pickle"
+        out_file = tmp_path / "test.mosaic"
         out_file.write_bytes(b"fake")
         r = _run(
             [
@@ -325,3 +331,177 @@ class TestExecuteRun:
         execute_run(r, skip_complete=True)
         # The file should still be the fake content (not overwritten)
         assert out_file.read_bytes() == b"fake"
+
+
+def _library_ops():
+    from mosaic.pipeline.operations import OPERATION_CATEGORIES
+
+    return [
+        info["id"]
+        for category in OPERATION_CATEGORIES.values()
+        for info in category["operations"].values()
+    ]
+
+
+@pytest.mark.parametrize("op_id", _library_ops())
+def test_library_operations_compile_to_commands(op_id):
+    from mosaic.commands.registry import CommandRegistry
+
+    for _, line in compile_run(_run([_import_op(), _op(op_id)]))[1:]:
+        assert CommandRegistry.get(shlex.split(line)[0]) is not None
+
+
+def test_outlier_removal_drops_stray_points(tmp_path):
+    from mosaic.formats.parser import read_txt
+
+    rng = np.random.default_rng(0)
+    cloud = np.vstack([rng.normal(50, 2, size=(500, 3)), [[500, 500, 500]]])
+    source = tmp_path / "cloud.csv"
+    np.savetxt(source, cloud, delimiter=",", header="x,y,z", comments="")
+    r = _run(
+        [
+            _import_op(str(source)),
+            _op("remove_outliers", {"method": "statistical"}),
+            _op("export_data", {"output_dir": str(tmp_path), "format": "xyz"}),
+        ],
+        input_file=str(source),
+    )
+
+    execute_run(r)
+
+    exported = read_txt(str(tmp_path / "test.xyz"))
+    points = np.concatenate([data.vertices for data in exported])
+    assert len(points) < len(cloud)
+    assert not np.any(np.all(np.isclose(points, 500), axis=1))
+
+
+def test_run_complete_needs_every_output(tmp_path):
+    r = _run(
+        [
+            _import_op(),
+            _op("save_session", {"output_dir": str(tmp_path)}),
+            _op("export_data", {"output_dir": str(tmp_path), "format": "star"}),
+        ]
+    )
+    assert not run_complete(r)
+    (tmp_path / "test.mosaic").touch()
+    assert not run_complete(r)
+    (tmp_path / "test.star").touch()
+    assert run_complete(r)
+
+
+def test_run_without_outputs_is_never_complete():
+    assert not run_complete(_run([_import_op()]))
+
+
+def test_progress_counts_operations_not_script_lines():
+    r = _run(
+        [
+            _import_op(),
+            _op("cluster", {"method": "Connected Components"}, group_name="Clusters"),
+            _op("downsample", {"method": "Radius"}, visible_output=False),
+        ]
+    )
+    progress = []
+    with (
+        patch("mosaic.commands.repl.MosaicREPL"),
+        patch(
+            "mosaic.pipeline.executor.report_progress",
+            side_effect=lambda **kw: progress.append((kw["current"], kw["total"])),
+        ),
+    ):
+        execute_run(r, verbose=True)
+
+    assert progress == [(0, 3), (1, 3), (2, 3)]
+
+
+def _failing_run(tmp_path, import_saved=True, outputs=True):
+    source = tmp_path / "cloud.csv"
+    cloud = np.random.default_rng(0).normal(50, 2, size=(5, 3))
+    np.savetxt(source, cloud, delimiter=",", header="x,y,z", comments="")
+    operations = [_import_op(str(source), save_output=import_saved)]
+    if outputs:
+        operations.append(
+            _op("export_data", {"output_dir": str(tmp_path), "format": "xyz"})
+        )
+    operations.append(_op("fit", {"method": "Ball Pivoting", "radii": "0.001"}))
+    if outputs:
+        operations.append(_op("save_session", {"output_dir": str(tmp_path)}))
+    return _run(operations, input_file=str(source)), cloud
+
+
+def _load_session(path):
+    from mosaic.commands.repl import MosaicREPL
+    from mosaic.commands.session import Session
+
+    repl = MosaicREPL(session=Session(quiet=True))
+    repl.execute(f"open {path}")
+    return repl.session._all_geometries()
+
+
+def test_failed_run_raises_and_writes_no_outputs(tmp_path):
+    r, _ = _failing_run(tmp_path)
+    with pytest.raises(RuntimeError):
+        execute_run(r)
+    assert not (tmp_path / "test.xyz").exists()
+    assert not (tmp_path / "test.mosaic").exists()
+
+
+def test_failed_run_leaves_a_loadable_dump_with_the_inputs(tmp_path):
+    r, cloud = _failing_run(tmp_path, import_saved=False)
+    with pytest.raises(RuntimeError):
+        execute_run(r)
+    geometries = _load_session(tmp_path / "test.failed.mosaic")
+    points = [np.asarray(g.points) for g in geometries]
+    assert any(p.shape == cloud.shape and np.allclose(p, cloud) for p in points)
+
+
+def test_dump_goes_to_cwd_without_output_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    r, _ = _failing_run(tmp_path, outputs=False)
+    with pytest.raises(RuntimeError):
+        execute_run(r)
+    assert (tmp_path / "test.failed.mosaic").exists()
+
+
+def test_skip_complete_reruns_a_failed_run(tmp_path):
+    r, _ = _failing_run(tmp_path)
+    with pytest.raises(RuntimeError):
+        execute_run(r)
+    assert run_complete(r) is False
+
+
+def test_failed_run_removes_analysis_outputs(tmp_path):
+    source = tmp_path / "cloud.csv"
+    cloud = np.random.default_rng(0).normal(50, 5, size=(200, 3))
+    np.savetxt(source, cloud, delimiter=",", header="x,y,z", comments="")
+    r = _run(
+        [
+            _import_op(str(source)),
+            _op("fit", {"method": "Alpha Shape"}),
+            _op("mesh_analysis", {"method": "Area", "output_dir": str(tmp_path)}),
+            _op("fit", {"method": "Ball Pivoting", "radii": "0.001"}),
+        ],
+        input_file=str(source),
+    )
+    with pytest.raises(RuntimeError):
+        execute_run(r)
+    assert list(tmp_path.glob("*.csv")) == [source]
+
+
+def test_unwritable_dump_does_not_hide_the_failure(tmp_path):
+    from mosaic.commands.session import StepFailed
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    r, _ = _failing_run(tmp_path, outputs=False)
+    r["operations"].append(
+        _op("export_data", {"output_dir": str(locked), "format": "xyz"})
+    )
+    try:
+        with pytest.raises(RuntimeError) as info:
+            execute_run(r)
+    finally:
+        locked.chmod(0o700)
+    assert isinstance(info.value.__cause__, StepFailed)

@@ -8,9 +8,19 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 
 import enum
 from collections import Counter
+from typing import TYPE_CHECKING
 
 from qtpy.QtCore import QRectF, Qt, QTimer, Signal
-from qtpy.QtGui import QColor, QPainter, QPainterPath, QPen, QTextCursor
+from qtpy.QtGui import (
+    QColor,
+    QFontMetrics,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPen,
+    QTextCursor,
+)
 from qtpy.QtWidgets import (
     QApplication,
     QFrame,
@@ -27,7 +37,12 @@ from qtpy.QtWidgets import (
 
 from ..icons import icon
 from ..parallel import BackgroundTaskManager
+from ..path_display import set_path_text
 from ..stylesheets import Colors, Typography
+from .follow_window import follow_window
+
+if TYPE_CHECKING:
+    from ..gui import App
 
 
 class ViewerModes(enum.Enum):
@@ -35,14 +50,13 @@ class ViewerModes(enum.Enum):
     SELECTION = "Selection"
     DRAWING = "Drawing"
     PICKING = "Picking"
-    MESH_DELETE = "MeshEdit"
-    MESH_ADD = "MeshAdd"
     CURVE = "Curve"
     SCULPT = "Sculpt"
+    CLIP = "Clip"
 
 
 class TextSpinnerLabel(QLabel):
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
         self.current_frame = 0
@@ -65,8 +79,6 @@ class TextSpinnerLabel(QLabel):
 class TaskCard(QFrame):
     """Single-row task card with background-fill progress indicator."""
 
-    cancel_requested = Signal(str)
-
     _ACCENT = {
         "running": Colors.WARNING,
         "queued": Colors.BORDER_DARK,
@@ -85,7 +97,7 @@ class TaskCard(QFrame):
         "failed": "ph.x-circle",
     }
 
-    def __init__(self, task_data, parent=None):
+    def __init__(self, task_data: dict, parent: QWidget | None = None):
         super().__init__(parent)
         self.task_data = task_data
         self.task_id = task_data.get("id", "unknown")
@@ -116,11 +128,13 @@ class TaskCard(QFrame):
         row.addWidget(self.icon_label)
 
         self.spinner = TextSpinnerLabel()
-        self.spinner.setFixedWidth(14)
+        self.spinner.setFixedWidth(16)
+        self.spinner.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spinner.setVisible(False)
         row.addWidget(self.spinner)
 
-        self.name_label = QLabel(self.task_data.get("name", "Unnamed Task"))
+        self.name_label = QLabel()
+        self._set_name(self.task_data.get("name", "Unnamed Task"))
         row.addWidget(self.name_label, 1)
 
         self.message_label = QLabel()
@@ -137,25 +151,13 @@ class TaskCard(QFrame):
         )
         row.addWidget(self.progress_text)
 
-        self.cancel_btn = QPushButton()
-        self.cancel_btn.setIcon(icon("ph.x", role="muted"))
-        self.cancel_btn.setFixedSize(20, 20)
-        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cancel_btn.clicked.connect(self._cancel_task)
-        self.cancel_btn.setStyleSheet(
-            f"""
-            QPushButton {{
-                border: none; border-radius: 3px; background: transparent;
-            }}
-            QPushButton:hover {{ background: {Colors.alpha("ERROR", 0.15)}; }}
-        """
-        )
-        row.addWidget(self.cancel_btn)
-
         self.main_layout.addWidget(row_widget)
 
+        self._output_container = None
+
+    def _build_output(self):
+        """Create the stdout and stderr views, on first expand."""
         self._output_container = QWidget()
-        self._output_container.setVisible(False)
         output_layout = QHBoxLayout(self._output_container)
         output_layout.setContentsMargins(0, 4, 0, 4)
         output_layout.setSpacing(4)
@@ -189,6 +191,7 @@ class TaskCard(QFrame):
         output_layout.addWidget(self._stderr_group)
 
         self.main_layout.addWidget(self._output_container)
+        return None
 
     def _apply_status(self):
         accent = self._ACCENT.get(self.status, Colors.BORDER_DARK)
@@ -222,8 +225,6 @@ class TaskCard(QFrame):
             status_icon = icon(icon_name, color=accent)
             self.icon_label.setPixmap(status_icon.pixmap(14, 14))
 
-        self.cancel_btn.setVisible(self.status in ("running", "queued"))
-
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         # Progress / message text
@@ -243,7 +244,7 @@ class TaskCard(QFrame):
         self.setMinimumHeight(32)
         self.update()
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent):
         """Draw the progress fill behind the card content."""
         if self._progress > 0:
             painter = QPainter(self)
@@ -256,10 +257,16 @@ class TaskCard(QFrame):
             painter.end()
         super().paintEvent(event)
 
-    def update_task_data(self, task_data):
+    def _set_name(self, name: str, limit: int = 32) -> None:
+        if len(name) > limit:
+            name = name[: limit - 3] + "..."
+        self.name_label.setText(name)
+        return None
+
+    def update_task_data(self, task_data: dict):
         self.task_data = task_data
         self.status = task_data.get("status", "running")
-        self.name_label.setText(task_data.get("name", "Unnamed Task"))
+        self._set_name(task_data.get("name", "Unnamed Task"))
         self._apply_status()
         if self.expanded:
             self._update_output()
@@ -296,28 +303,21 @@ class TaskCard(QFrame):
         scrollbar = view.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton:
-            if not self.cancel_btn.geometry().contains(event.pos()):
-                self._toggle_expanded()
+            self._toggle_expanded()
         super().mousePressEvent(event)
 
     def _toggle_expanded(self):
         self.expanded = not self.expanded
         if self.expanded:
+            if self._output_container is None:
+                self._build_output()
             self._update_output()
             self.setMinimumHeight(0)
         else:
             self.setMinimumHeight(32)
         self._output_container.setVisible(self.expanded)
-
-    def _cancel_task(self):
-        self.cancel_requested.emit(self.task_id)
-
-    def mark_cancelled(self):
-        self.task_data["status"] = "failed"
-        self.status = "failed"
-        self._apply_status()
 
     def _update_output(self):
         stdout = "".join(self._stdout_buffer) or self.task_data.get("stdout", "")
@@ -329,13 +329,12 @@ class TaskCard(QFrame):
 class TaskMonitorPanel(QFrame):
     """Floating task monitor panel anchored to the status bar."""
 
-    cancel_task_requested = Signal(str)
     clear_finished_requested = Signal()
 
     _MARGIN = 8
     _RADIUS = float(Colors.RADIUS)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowFlags(
             Qt.WindowType.Tool
@@ -413,7 +412,7 @@ class TaskMonitorPanel(QFrame):
     def _on_theme_changed(self):
         self._apply_panel_style()
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -432,7 +431,7 @@ class TaskMonitorPanel(QFrame):
 
         p.end()
 
-    def _insert_card(self, card):
+    def _insert_card(self, card: TaskCard):
         """Insert card at the right position: running > queued > completed > failed."""
         priority = {"running": 0, "queued": 1, "completed": 2, "failed": 3}
         card_prio = priority.get(card.status, 4)
@@ -457,7 +456,6 @@ class TaskMonitorPanel(QFrame):
             return
         task_data = {"id": task_id, "name": task_name, "status": "queued"}
         card = TaskCard(task_data)
-        card.cancel_requested.connect(self.cancel_task_requested)
         self.task_cards[task_id] = card
         self._insert_card(card)
         self._update_summary()
@@ -479,7 +477,6 @@ class TaskMonitorPanel(QFrame):
         card = TaskCard(task_data)
         card._stdout_buffer = stdout
         card._stderr_buffer = stderr
-        card.cancel_requested.connect(self.cancel_task_requested)
         self.task_cards[task_id] = card
         self._insert_card(card)
         self._update_summary()
@@ -549,13 +546,14 @@ class TaskMonitorPanel(QFrame):
 class StatusIndicator:
     _instance = None
 
-    def __init__(self, main_window):
+    def __init__(self, main_window: "App"):
         self.main_window = main_window
         self.visible = True
         self.current_target = "Clusters"
         self._active_io_task_id: str | None = None
 
         self.task_monitor = TaskMonitorPanel(self.main_window)
+        follow_window(self.task_monitor, self._place_task_monitor)
 
         self._setup_status_bar()
         self.update_status()
@@ -589,7 +587,6 @@ class StatusIndicator:
         manager.task_completed.connect(self._on_io_task_finished)
         manager.task_failed.connect(self._on_io_task_finished)
 
-        self.task_monitor.cancel_task_requested.connect(self._on_cancel_task_requested)
         self.task_monitor.clear_finished_requested.connect(
             self._on_clear_finished_requested
         )
@@ -654,26 +651,6 @@ class StatusIndicator:
             self._active_io_task_id = None
             self.hide_progress()
 
-    def _on_cancel_task_requested(self, task_id: str):
-        """Handle task cancellation request from dialog."""
-        manager = BackgroundTaskManager.instance()
-        task_info = manager.task_info.get(task_id, {})
-        task_name = task_info.get("name", "Unknown")
-
-        cancelled = manager.cancel_task(task_id)
-        card = self.task_monitor.get_card(task_id)
-
-        if cancelled and card is not None:
-            card.mark_cancelled()
-        elif not cancelled:
-            from .message_box import MosaicMessageBox
-
-            MosaicMessageBox.warning(
-                self.task_monitor,
-                "Cannot Cancel",
-                f"Task '{task_name}' cannot be cancelled.",
-            )
-
     def _on_clear_finished_requested(self):
         """Handle clear finished tasks request from dialog."""
         manager = BackgroundTaskManager.instance()
@@ -724,6 +701,9 @@ class StatusIndicator:
                     f"color: {Colors.TEXT_SECONDARY}; font-size: {Typography.SMALL}px;"
                 )
 
+        if getattr(self, "_task_warning", False):
+            self._set_task_style(True)
+
     def _setup_status_bar(self):
         status_bar = self.main_window.statusBar()
         status_bar.setFixedHeight(24)
@@ -735,13 +715,15 @@ class StatusIndicator:
         )
 
         self.task_label = QLabel()
-        self.task_label.setFixedWidth(150)
+        self.task_label.setMinimumWidth(260)
+        self.task_label.setContentsMargins(12, 0, 0, 0)
         self.task_label.setStyleSheet(
             f"color: {Colors.TEXT_SECONDARY}; font-size: {Typography.SMALL}px;"
         )
         self._task_timer = QTimer(self.task_label)
         self._task_timer.setSingleShot(True)
-        self._task_timer.timeout.connect(lambda: self.task_label.clear())
+        self._persistent_task = None
+        self._task_timer.timeout.connect(self._on_task_timeout)
 
         self.progress_label = QLabel()
         self.progress_label.setFixedWidth(120)
@@ -824,10 +806,8 @@ class StatusIndicator:
         task_layout.addWidget(self.task_button)
         right_layout.addWidget(task_group)
 
-        left_spacer = QWidget()
         right_spacer = QWidget()
-        status_bar.addWidget(self.task_label)
-        status_bar.addWidget(left_spacer, 1)
+        status_bar.addWidget(self.task_label, 1)
         status_bar.addWidget(self.progress_label)
         status_bar.addWidget(self.progress_bar)
         status_bar.addWidget(self.progress_count)
@@ -842,10 +822,10 @@ class StatusIndicator:
 
     def update_status(
         self,
-        interaction=None,
-        target=None,
-        busy: bool = None,
-        task: str = None,
+        interaction: str | None = None,
+        target: str | None = None,
+        busy: bool | None = None,
+        task: str | None = None,
         **kwargs,
     ):
         if not self.visible:
@@ -862,8 +842,75 @@ class StatusIndicator:
             self._update_task_styling(busy)
 
         if task is not None:
-            self.task_label.setText(task)
+            self.show_task(task)
+
+    def _set_task_style(self, warning: bool):
+        self._task_warning = warning
+        color = Colors.WARNING if warning else Colors.TEXT_SECONDARY
+        self.task_label.setStyleSheet(
+            f"color: {color}; font-size: {Typography.SMALL}px;"
+        )
+
+    def _display_task(self, prefix: str, path: str | None, warning: bool):
+        width = self.task_label.contentsRect().width()
+        if path is not None:
+            set_path_text(self.task_label, path, prefix=prefix, width=width)
+        else:
+            self.task_label.setText(
+                QFontMetrics(self.task_label.font()).elidedText(
+                    prefix, Qt.TextElideMode.ElideMiddle, width
+                )
+            )
+            self.task_label.setToolTip(prefix)
+        self._set_task_style(warning)
+
+    def show_task(
+        self,
+        prefix: str,
+        path: str | None = None,
+        warning: bool = False,
+        persist: bool = False,
+    ) -> None:
+        """Show a status message, optionally with a path and warning color.
+
+        Parameters
+        ----------
+        prefix : str
+            Message text, placed before ``path``.
+        path : str, optional
+            Path shown with middle elision and a full-text tooltip.
+        warning : bool, optional
+            Use the warning color. Defaults to False.
+        persist : bool, optional
+            Keep the message until cleared and restore it after transient
+            messages. Defaults to False.
+        """
+        self._display_task(prefix, path, warning)
+        if persist:
+            self._persistent_task = (prefix, path, warning)
+            self._task_timer.stop()
+        else:
             self._task_timer.start(3000)
+        return None
+
+    def _on_task_timeout(self):
+        if self._persistent_task is None:
+            self.task_label.clear()
+            self.task_label.setToolTip("")
+            return None
+
+        prefix, path, warning = self._persistent_task
+        self._display_task(prefix, path, warning)
+        return None
+
+    def clear_persistent_task(self) -> None:
+        """Drop the persistent message and clear the label."""
+        self._persistent_task = None
+        self._task_timer.stop()
+        self.task_label.clear()
+        self.task_label.setToolTip("")
+        self._set_task_style(False)
+        return None
 
     def _update_task_styling(self, busy: bool = False):
         if not busy:
@@ -910,6 +957,11 @@ class StatusIndicator:
             self.task_monitor.hide()
             return
 
+        self._place_task_monitor()
+        self.task_monitor.show()
+        self.task_monitor.raise_()
+
+    def _place_task_monitor(self):
         # Position above the status bar, right-aligned (offset by margin)
         status_bar = self.main_window.statusBar()
         bar_top_right = status_bar.mapToGlobal(status_bar.rect().topRight())
@@ -918,8 +970,6 @@ class StatusIndicator:
         x = bar_top_right.x() - panel.width() + m
         y = bar_top_right.y() - panel.height() + m
         panel.move(x, y)
-        panel.show()
-        panel.raise_()
 
     def show(self, *args, **kwargs):
         self.visible = True
@@ -940,13 +990,12 @@ class CursorModeHandler:
             ViewerModes.SELECTION: Qt.CursorShape.CrossCursor,
             ViewerModes.DRAWING: Qt.CursorShape.PointingHandCursor,
             ViewerModes.PICKING: Qt.CursorShape.WhatsThisCursor,
-            ViewerModes.MESH_DELETE: Qt.CursorShape.ForbiddenCursor,
-            ViewerModes.MESH_ADD: Qt.CursorShape.PointingHandCursor,
             ViewerModes.CURVE: Qt.CursorShape.CrossCursor,
             # Sculpt enters in View tool (camera control); the brush cursor
             # is swapped in dynamically by ``SculptMode.set_tool`` when the
             # user picks Grab/Smooth/Patch.
             ViewerModes.SCULPT: Qt.CursorShape.ArrowCursor,
+            ViewerModes.CLIP: Qt.CursorShape.ArrowCursor,
         }
 
     def update_mode(self, mode: ViewerModes):

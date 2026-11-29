@@ -1,19 +1,21 @@
 """
-Utilities for repair of triangular meshes.
-
-Hole filling and Leipa triangulation were adapted from
-https://github.com/kentechx/hole-filling and are distributed under
-MIT license. This origin is indicated as reference for the
-respective functions.
+Repair triangle meshes.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
+
+Hole filling and Liepa triangulation are adapted from
+https://github.com/kentechx/hole-filling, distributed under the MIT license.
 """
+
+from collections.abc import Sequence
 
 import igl
 import numpy as np
 import scipy.sparse
+
+from .utils import _orientation_conflicts, remove_faces
 
 _epsilon = 1e-16
 
@@ -21,13 +23,14 @@ __all__ = [
     "bridge_boundaries",
     "close_holes",
     "fair_mesh",
+    "fill_loop",
     "get_ring_vertices",
     "triangulation_refine_leipa",
 ]
 
 
-def _close_hole(vs: np.ndarray, fs: np.ndarray, hole_vids, fast=True) -> np.ndarray:
-    """Close mesh holes with perimeter length below threshold.
+def _close_hole(vs: np.ndarray, fs: np.ndarray, hole_vids: Sequence[int]) -> np.ndarray:
+    """Close a mesh hole by recursively splitting it along short chords.
 
     Parameters
     ----------
@@ -35,38 +38,18 @@ def _close_hole(vs: np.ndarray, fs: np.ndarray, hole_vids, fast=True) -> np.ndar
         Vertex coordinates.
     fs : ndarray, shape (M, 3)
         Face indices.
-    hole_vids : ndarray, shape (K, 3)
+    hole_vids : ndarray, shape (K,)
         Boundary vertex indices.
-    fast : bool, optional
-        Whether to use fast hole filling. Default is True.
 
     Returns
     -------
-    ndarray, shape (K, 3)
-        Face indices of mesh with holes closed.
+    ndarray, shape (L, 3)
+        Face indices of mesh with the hole closed.
 
     References
     ----------
     .. [1] Code adapted from https://github.com/kentechx/hole-filling
     """
-
-    def hash_func(edges):
-        # edges: (n, 2)
-        edges = np.core.defchararray.chararray.encode(edges.astype("str"))
-        edges = np.concatenate(
-            [edges[:, 0:1], np.full_like(edges[:, 0:1], "_", dtype=str), edges[:, 1:2]],
-            axis=1,
-        )
-        edges_hash = np.core.defchararray.add(
-            np.core.defchararray.add(edges[:, 0], edges[:, 1]), edges[:, 2]
-        )
-        return edges_hash
-
-    # create edge hash
-    if not fast:
-        edges = igl.edges(fs)
-        edges_hash = hash_func(edges)
-
     hole_vids = np.array(hole_vids)
     if len(hole_vids) < 3:
         return fs.copy()
@@ -75,6 +58,13 @@ def _close_hole(vs: np.ndarray, fs: np.ndarray, hole_vids, fast=True) -> np.ndar
         # fill one triangle
         out_fs = np.concatenate([fs, hole_vids[::-1][None]], axis=0)
         return out_fs
+
+    n = len(vs)
+    edges = np.sort(
+        np.concatenate([fs[:, [0, 1]], fs[:, [1, 2]], fs[:, [2, 0]]]), axis=1
+    )
+    edges = edges[np.isin(edges, hole_vids).all(axis=1)]
+    existing = np.unique(edges[:, 0] * n + edges[:, 1])
 
     # heuristically divide the hole
     queue = [hole_vids[::-1]]
@@ -90,47 +80,60 @@ def _close_hole(vs: np.ndarray, fs: np.ndarray, hole_vids, fast=True) -> np.ndar
         hole_len = np.sum(hole_edge_len)
         min_concave_degree = np.inf
         tar_i, tar_j = -1, -1
-        for i in range(len(cur_vids)):
+        k = len(cur_vids)
+        offsets = np.arange(k)
+        for i in range(k):
             eu_dists = np.linalg.norm(vs[cur_vids[i]] - vs[cur_vids], axis=1)
-            if not fast:
-                # check if the edge exists
-                _edges = np.sort(
-                    np.stack([np.tile(cur_vids[i], len(cur_vids)), cur_vids], axis=1),
-                    axis=1,
-                )
-                _edges_hash = hash_func(_edges)
-                eu_dists[np.isin(_edges_hash, edges_hash, assume_unique=True)] = np.inf
+            keys = np.minimum(cur_vids[i], cur_vids) * n + np.maximum(
+                cur_vids[i], cur_vids
+            )
+            eu_dists[np.isin(keys, existing)] = np.inf
 
             geo_dists = np.roll(np.roll(hole_edge_len, -i).cumsum(), i)
             geo_dists = np.roll(np.minimum(geo_dists, hole_len - geo_dists), 1)
             concave_degree = eu_dists / (geo_dists**2 + _epsilon)
-            concave_degree[i] = -np.inf  # there may exist two duplicate vertices
 
-            _idx = 1
-            j = np.argsort(concave_degree)[_idx]
-            while (
-                min(
-                    (j + len(cur_vids) - i) % len(cur_vids),
-                    (i + len(cur_vids) - j) % len(cur_vids),
-                )
-                <= 1
-            ):
-                _idx += 1
-                j = np.argsort(concave_degree)[_idx]
+            gap = np.minimum((offsets - i) % k, (i - offsets) % k)
+            candidates = np.flatnonzero((gap > 1) & np.isfinite(concave_degree))
+            if len(candidates) == 0:
+                continue
+            j = candidates[np.argmin(concave_degree[candidates])]
 
             if concave_degree[j] < min_concave_degree:
                 min_concave_degree = concave_degree[j]
                 tar_i, tar_j = min(i, j), max(i, j)
 
+        if tar_i < 0:
+            continue
         queue.append(cur_vids[tar_i : tar_j + 1])
         queue.append(np.concatenate([cur_vids[tar_j:], cur_vids[: tar_i + 1]]))
 
-    out_fs = np.concatenate([fs, np.array(out_fs)], axis=0)
-    return out_fs
+    if not out_fs:
+        return fs.copy()
+    return np.concatenate([fs, np.array(out_fs)], axis=0)
+
+
+def _orient_consistently(fs: np.ndarray) -> np.ndarray:
+    """Make face winding agree within each connected piece of the mesh."""
+    fs = np.asarray(fs, dtype=np.int64)
+    if len(fs) == 0:
+        # bfs_orient segfaults on a mesh without faces.
+        return fs
+    if _orientation_conflicts(fs) == 0:
+        return fs
+    oriented, comp = igl.bfs_orient(fs)
+    # bfs_orient follows each component's first face, which may be the flipped one.
+    reversed_faces = (oriented != fs).any(axis=1)
+    inverted = np.bincount(comp, weights=reversed_faces) > np.bincount(comp) / 2
+    oriented[inverted[comp]] = oriented[inverted[comp], ::-1]
+    # On a non-orientable surface the seam can end up longer than before.
+    if _orientation_conflicts(oriented) <= _orientation_conflicts(fs):
+        return oriented
+    return fs
 
 
 def close_holes(
-    vs: np.ndarray, fs: np.ndarray, hole_len_thr: float = 10000.0, fast=True
+    vs: np.ndarray, fs: np.ndarray, hole_len_thr: float = 10000.0
 ) -> np.ndarray:
     """Close mesh holes with perimeter length below threshold.
 
@@ -142,8 +145,6 @@ def close_holes(
         Face indices.
     hole_len_thr : float, optional
         Maximum perimeter length of holes to close. Default is 10000.0.
-    fast : bool, optional
-        Whether to use fast hole filling. Default is True.
 
     Returns
     -------
@@ -154,15 +155,20 @@ def close_holes(
     ----------
     .. [1] Code adapted from https://github.com/kentechx/hole-filling
     """
-    out_fs = fs.copy()
-    for b in igl.boundary_loop_all(out_fs):
-        if len(b) < 3:
-            continue
-        b = np.asarray(b)
-        perimeter = np.linalg.norm(vs[np.roll(b, -1)] - vs[b], axis=1).sum()
-        if hole_len_thr is not None and perimeter > hole_len_thr:
-            continue
-        out_fs = _close_hole(vs, out_fs, b, fast)
+    # boundary_loop_all follows oriented edges and fragments holes next to a
+    # flipped face.
+    out_fs = _orient_consistently(fs)
+    # boundary_loop_all breaks holes that touch at a vertex into fragments;
+    # once the first is filled, a second pass sees the other as a clean loop.
+    for _ in range(2):
+        for b in igl.boundary_loop_all(out_fs):
+            if len(b) < 3:
+                continue
+            b = np.asarray(b)
+            perimeter = np.linalg.norm(vs[np.roll(b, -1)] - vs[b], axis=1).sum()
+            if hole_len_thr is not None and perimeter > hole_len_thr:
+                continue
+            out_fs = _close_hole(vs, out_fs, b)
     return out_fs
 
 
@@ -241,7 +247,7 @@ def bridge_boundaries(vs: np.ndarray, fs: np.ndarray, alpha: float) -> np.ndarra
 
 
 def get_mollified_edge_length(
-    vs: np.ndarray, fs: np.ndarray, mollify_factor=1e-5
+    vs: np.ndarray, fs: np.ndarray, mollify_factor: float = 1e-5
 ) -> np.ndarray:
     """Calculate mollified edge lengths of mesh faces.
 
@@ -275,31 +281,80 @@ def get_mollified_edge_length(
     return lin
 
 
-def get_ring_vertices(V, F, query_vertices, n=1):
-    """
-    Find n-ring vertices for given vertices in a mesh.
-    Args:
-        V: #V by 3 vertices array
-        F: #F by 3 faces array
-        query_vertices: list/array of vertex indices
-        n: integer specifying the number of rings (default=1)
-    Returns:
-        ring_vertices: set of vertex indices up to n rings away
-    """
-    vertex_set = set(query_vertices)
-    if n < 1:
-        return vertex_set
+def get_ring_vertices(
+    V: np.ndarray, F: np.ndarray, query_vertices: np.ndarray | Sequence[int], n: int = 1
+) -> np.ndarray:
+    """Return the vertices within ``n`` rings of ``query_vertices``.
 
-    A = igl.adjacency_matrix(F)
-    current_ring = set(query_vertices)
-    for i in range(n):
-        next_ring = set()
-        for v in current_ring:
-            next_ring.update(A.getrow(v).indices)
-        vertex_set.update(next_ring)
-        current_ring = next_ring
+    Parameters
+    ----------
+    V : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    F : np.ndarray
+        Triangles, shape (M, 3).
+    query_vertices : np.ndarray or sequence of int
+        Vertices to grow from.
+    n : int, optional
+        Number of rings, by default 1.
 
-    return vertex_set
+    Returns
+    -------
+    np.ndarray
+        Sorted indices of the query vertices and their ``n``-ring neighbours.
+    """
+    mask = np.zeros(len(V), dtype=bool)
+    mask[np.asarray(query_vertices, dtype=np.int64)] = True
+    for _ in range(n):
+        mask[np.unique(F[mask[F].any(axis=1)])] = True
+    return np.flatnonzero(mask)
+
+
+def fill_loop(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loop: np.ndarray,
+    density_factor: float = float(np.sqrt(2)),
+    n_ring: int = 2,
+    smoothness: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Close one boundary loop, refine the new faces and fair them.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    faces : np.ndarray
+        Triangles, shape (M, 3).
+    loop : np.ndarray
+        Vertex indices of the boundary loop to close.
+    density_factor : float, optional
+        Refinement density of the new faces, by default sqrt(2).
+    n_ring : int, optional
+        Rings around the new vertices that fairing may move, by default 2.
+    smoothness : float, optional
+        Fairing smoothness, by default 1.0.
+
+    Returns
+    -------
+    tuple of np.ndarray or None
+        New vertices and faces, or None when the loop could not be closed.
+    """
+    n_faces = len(faces)
+    closed = _close_hole(vertices, faces.copy(), np.asarray(loop, dtype=np.int64))
+    if len(closed) == n_faces:
+        return None
+    new_vs, new_fs, _ = triangulation_refine_leipa(
+        vertices, closed, np.arange(n_faces, len(closed)), density_factor
+    )
+    new_vids = np.arange(len(vertices), len(new_vs))
+    if len(new_vids):
+        faired = fair_mesh(
+            new_vs, new_fs, new_vids, smoothness=smoothness, n_ring=n_ring
+        )
+        # A singular fairing solve returns NaN; the unfaired patch still closes.
+        if np.isfinite(faired).all():
+            new_vs = faired
+    return new_vs, new_fs
 
 
 def _fair_mesh(
@@ -374,6 +429,7 @@ def fair_mesh(
     curvature_weight: float = 0.0,
     pressure: float = 0.0,
     n_ring: int = 0,
+    support_rings: int = 3,
     **kwargs,
 ):
     """
@@ -400,11 +456,15 @@ def fair_mesh(
         Units match the input coordinate system. Default 0.0.
     n_ring : int, optional
         n_ring vertices around vids to consider for fairing. Default 0.
+    support_rings : int, optional
+        Rings of fixed vertices around the faired ones the solve includes.
+        Three reproduce the solve over the whole mesh. Default 3.
     """
     if smoothness == 0 and curvature_weight == 0 and pressure == 0:
         return vs
 
-    vs = np.asarray(vs, dtype=np.float64).copy()
+    original = np.asarray(vs, dtype=np.float64)
+    vs = original.copy()
     vids = np.asarray(vids)
     if n_ring > 0:
         vids = np.asarray(list(get_ring_vertices(vs, fs, vids, n=n_ring)))
@@ -416,17 +476,25 @@ def fair_mesh(
     vs_scale = np.where(np.abs(vs_scale) <= 1e-6, 1, vs_scale)
     vs = vs / vs_scale
 
+    # Vertices outside vids only anchor the solve, so a region around vids
+    # gives the same result; a singular spot elsewhere then cannot spread.
+    support = get_ring_vertices(vs, fs, vids, support_rings)
+    near = np.isin(fs, support).any(axis=1)
+    sub_vs, sub_fs, kept = remove_faces(vs, fs, ~near)
+    sub_vids = np.searchsorted(kept, vids)
+
     fair_kwargs = {"smoothness": smoothness, "curvature_weight": curvature_weight}
-    out_vs = _fair_mesh(vs, fs, vids, **fair_kwargs)
+    out_sub = _fair_mesh(sub_vs, sub_fs, sub_vids, **fair_kwargs)
 
     # Two step to avoid degenerate normal vectors of inferred vertices
     if pressure != 0:
-        out_vs_world = out_vs * vs_scale + vs_center
-        normals = igl.per_vertex_normals(out_vs_world, fs)
-        out_vs[vids] += (pressure / vs_scale) * normals[vids]
-        out_vs = _fair_mesh(out_vs, fs, vids, **fair_kwargs)
+        normals = igl.per_vertex_normals(out_sub * vs_scale + vs_center, sub_fs)
+        out_sub[sub_vids] += (pressure / vs_scale) * normals[sub_vids]
+        out_sub = _fair_mesh(out_sub, sub_fs, sub_vids, **fair_kwargs)
 
-    return out_vs * vs_scale + vs_center
+    out_vs = original.copy()
+    out_vs[vids] = out_sub[sub_vids] * vs_scale + vs_center
+    return out_vs
 
 
 def triangulation_refine_leipa(
@@ -539,7 +607,7 @@ def triangulation_refine_leipa(
 
 
 def _robust_laplacian(
-    vs, fs, mollify_factor=1e-5
+    vs: np.ndarray, fs: np.ndarray, mollify_factor: float = 1e-5
 ) -> tuple[scipy.sparse.csc_matrix, scipy.sparse.csc_matrix]:
     """
     Get a laplacian with intrinsic Delaunay triangulation and intrinsic mollification.

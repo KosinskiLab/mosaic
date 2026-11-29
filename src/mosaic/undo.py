@@ -1,9 +1,5 @@
 """
-Single process-wide undo/redo stack used by every mutating subsystem.
-
-Subsystems import ``STACK`` directly and push one ``UndoEntry`` per
-mutation. Closures carry whatever state each op needs (snapshots, indices,
-geometry references); the stack itself stays oblivious.
+The single process-wide undo and redo stack.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
