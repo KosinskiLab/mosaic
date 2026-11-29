@@ -1,6 +1,7 @@
 import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
+from uuid import uuid4
 
 from mosaic.dialogs.add_to_sessions import _add_totals, _AddResult
 from mosaic.gui import App
@@ -120,8 +121,13 @@ def test_colliding_save_targets_are_refused(tmp_path):
         assert _warned(fake) is True
 
 
-def _live(files, replace=False, stale=(), fail_on=None, path="a.mosaic"):
-    geoms = [SimpleNamespace(_meta={"source": s}) for s in stale]
+def _geometry(source, imported=True):
+    uuid = str(uuid4())
+    origin = uuid if imported else str(uuid4())
+    return SimpleNamespace(uuid=uuid, _meta={"source": source, "source_uuid": origin})
+
+
+def _live(files, replace=False, stale=(), fail_on=None, path="a.mosaic", models=()):
     cdata = SimpleNamespace(
         open_file=Mock(),
         to_file=Mock(return_value="a.mosaic"),
@@ -129,22 +135,24 @@ def _live(files, replace=False, stale=(), fail_on=None, path="a.mosaic"):
         models=MagicMock(),
         viewport=MagicMock(),
     )
-    cdata.data.container.data = geoms
-    cdata.models.container.data = []
+    for interactor, geometries in ((cdata.data, stale), (cdata.models, models)):
+        interactor.container.data = [
+            _geometry(g) if isinstance(g, str) else g for g in geometries
+        ]
+
+        def remove(gs, container=interactor.container):
+            container.data[:] = [
+                g for g in container.data if not any(g is x for x in gs)
+            ]
+
+        interactor.remove.side_effect = remove
 
     def open_file(path, **kwargs):
         if path == fail_on:
             raise ValueError("bad")
-        cdata.data.container.data.append(SimpleNamespace(_meta={"source": path}))
+        cdata.data.container.data.append(_geometry(path))
 
     cdata.open_file.side_effect = open_file
-
-    def remove(gs):
-        cdata.data.container.data[:] = [
-            g for g in cdata.data.container.data if not any(g is x for x in gs)
-        ]
-
-    cdata.data.remove.side_effect = remove
     fake = SimpleNamespace(
         _current_session_path=path,
         _session_list_widget=MagicMock(),
@@ -175,13 +183,16 @@ def test_open_session_with_a_taken_save_target_is_left_alone(tmp_path):
     assert fake.error is not None
 
 
-def test_replace_removes_geometries_from_those_sources(tmp_path):
+def test_replace_removes_only_the_imports_of_those_sources(tmp_path):
     src = tmp_path / "x.star"
     src.write_text("")
-    fake = _live([str(src)], replace=True, stale=[os.path.realpath(src), "other"])
-    removed = fake.cdata.data.remove.call_args.args[0]
-    assert len(removed) == 1
-    assert removed[0]._meta["source"] == os.path.realpath(src)
+    real = os.path.realpath(src)
+    data = [_geometry(real), _geometry(real, imported=False), _geometry("other")]
+    models = [_geometry(real), _geometry(real, imported=False)]
+    fake = _live([str(src)], replace=True, stale=data, models=models)
+    assert fake.cdata.data.remove.call_args.args[0] == [data[0]]
+    assert fake.cdata.models.remove.call_args.args[0] == [models[0]]
+    assert fake.cdata.models.container.data == [models[1]]
 
 
 def test_failed_live_import_restores_the_session():

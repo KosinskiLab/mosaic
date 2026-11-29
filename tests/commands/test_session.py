@@ -596,6 +596,9 @@ def test_open_records_the_source_file(tmp_path):
     session = Session(quiet=True)
     session.open(str(path))
     assert [g._meta["source"] for g in session.resolve("*")] == [os.path.realpath(path)]
+    assert [g._meta["source_uuid"] for g in session.resolve("*")] == [
+        g.uuid for g in session.resolve("*")
+    ]
 
 
 def test_source_survives_a_session_round_trip(tmp_path):
@@ -607,3 +610,6 @@ def test_source_survives_a_session_round_trip(tmp_path):
     loaded = Session(quiet=True)
     loaded.load_session(written)
     assert [g._meta["source"] for g in loaded.resolve("*")] == [os.path.realpath(path)]
+    assert [g._meta["source_uuid"] for g in loaded.resolve("*")] == [
+        g.uuid for g in session.resolve("*")
+    ]

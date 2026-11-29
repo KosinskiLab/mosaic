@@ -31,6 +31,7 @@ from .. import parallel
 from ..commands.session import Session
 from ..formats.session import session_save_path
 from ..formats.tomogram_matching import detect_key, match_tomograms, scan_files
+from ..geometry import Geometry
 from ..pipeline._utils import natural_sort_key, strip_extension
 from ..stylesheets import Colors
 from ..widgets.dock import CheckableMenu, style_popup
@@ -47,6 +48,26 @@ class _AddResult(NamedTuple):
     paths: dict[str, str]
     added: dict[str, int]
     errors: dict[str, str]
+
+
+def _imported_from(geometry: Geometry, sources: set[str]) -> bool:
+    """Return whether *geometry* is itself an import of one of *sources*.
+
+    Parameters
+    ----------
+    geometry : Geometry
+        Geometry to check.
+    sources : set of str
+        Real paths of the source files.
+
+    Returns
+    -------
+    bool
+        True for the object an import created, False for its copies and
+        merges.
+    """
+    meta = geometry._meta
+    return meta.get("source") in sources and meta.get("source_uuid") == geometry.uuid
 
 
 def _add_to_session(
@@ -70,7 +91,8 @@ def _add_to_session(
     offset : float, optional
         Offset subtracted after scaling.
     replace : bool, optional
-        Remove earlier imports of the same files first.
+        Remove the objects earlier imports of the same files created
+        first, keeping their copies and merges.
 
     Returns
     -------
@@ -91,7 +113,7 @@ def _add_to_session(
 
     if replace:
         sources = {os.path.realpath(f) for f in files}
-        stale = [g for g in session.resolve("*") if g._meta.get("source") in sources]
+        stale = [g for g in session.resolve("*") if _imported_from(g, sources)]
         session.remove(stale)
 
     added = 0

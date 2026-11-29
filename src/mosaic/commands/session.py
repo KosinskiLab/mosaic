@@ -252,6 +252,9 @@ class Session:
         source = os.path.realpath(filepath)
         for geom in self._last_results:
             geom._meta["source"] = source
+            # Copies and merges inherit the meta but get a new uuid, which
+            # tells them apart from the import itself.
+            geom._meta["source_uuid"] = geom.uuid
         return indices
 
     def _open_segmentation(

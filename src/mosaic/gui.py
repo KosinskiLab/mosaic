@@ -1401,6 +1401,7 @@ class App(QMainWindow):
 
     def _import_into_current(self, files: list[str], options: dict):
         """Import *files* into the open session and save it, returning an error or None."""
+        from .dialogs.add_to_sessions import _imported_from
         from .formats.session import session_save_path
 
         path = self._current_session_path
@@ -1414,7 +1415,7 @@ class App(QMainWindow):
         before = [len(i.container.data) for i in interactors]
         sources = {os.path.realpath(f) for f in files}
         stale = [
-            [g for g in i.container.data if g._meta.get("source") in sources]
+            [g for g in i.container.data if _imported_from(g, sources)]
             for i in interactors
         ]
 

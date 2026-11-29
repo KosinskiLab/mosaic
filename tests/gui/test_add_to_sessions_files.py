@@ -12,6 +12,7 @@ from mosaic.formats.session import (
     session_save_path,
     update_session_meta,
 )
+from mosaic.geometry import Geometry
 
 
 def _load(path):
@@ -172,3 +173,26 @@ def test_add_to_session_refuses_a_taken_save_target(tmp_path, holding_a, files):
         pickle.dump(open_session(holding_a), fh)
     with pytest.raises(FileExistsError):
         _add_to_session(legacy, files)
+
+
+def test_replace_keeps_copies_and_merges_of_an_import(tmp_path, files):
+    path = str(tmp_path / "derived.mosaic")
+    session = Session(quiet=True)
+    session.open(files[0])
+    session.open(files[1])
+    imported, other = session.resolve("*")
+    for derived in (
+        imported[...],
+        imported[np.arange(2)],
+        Geometry.merge([imported, other]),
+    ):
+        session._data.add(derived)
+    session.save_session(path)
+    kept = [g.uuid for g in session.resolve("*")[1:]]
+
+    for _ in range(2):
+        _add_to_session(path, [files[0]], replace=True)
+        geometries = _load(path)
+        assert [g.uuid for g in geometries[:-1]] == kept
+        assert imported.uuid not in [g.uuid for g in geometries]
+        assert geometries[-1]._meta["source"] == os.path.realpath(files[0])
