@@ -1,6 +1,7 @@
 import numpy as np
 import open3d as o3d
 import vtk
+from operations.test_mesh_check import _icosphere
 
 from mosaic.meshing.defects.check import check_mesh
 from mosaic.widgets.defect_highlight import DefectHighlight
@@ -101,10 +102,8 @@ def test_base_colour_draws_the_area_opaque_under_the_glow():
 
 
 def test_camera_frames_the_defect_not_the_whole_mesh():
-    import trimesh
-
-    sphere = trimesh.creation.icosphere(subdivisions=5, radius=1000)
-    vs, fs = np.asarray(sphere.vertices, float), np.asarray(sphere.faces)[1:]
+    vs, fs = _icosphere(subdivisions=5, radius=1000.0)
+    fs = fs[1:]
     defect = check_mesh(vs, fs)[0]
     renderer = vtk.vtkRenderer()
     DefectHighlight(renderer).show(vs, fs, defect)

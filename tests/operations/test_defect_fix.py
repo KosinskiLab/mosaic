@@ -106,10 +106,12 @@ def test_fix_remeshes_tiny_triangles_in_place():
 
 
 def test_fix_tiny_triangles_on_a_thin_tube():
-    import trimesh
+    import open3d as o3d
 
-    tube = trimesh.creation.capsule(height=6, radius=1.5, count=(12, 12))
-    vs, fs = np.asarray(tube.vertices, float), np.asarray(tube.faces)
+    tube = o3d.geometry.TriangleMesh.create_cylinder(
+        radius=1.5, height=6, resolution=12, split=12
+    )
+    vs, fs = np.asarray(tube.vertices, float), np.asarray(tube.triangles, np.int64)
     vs, fs = _split_sliver(vs, fs, np.argmin(np.abs(vs[fs].mean(axis=1)[:, 2])))
     result = fix_defect(vs, fs, check_mesh(vs, fs)[0])
     assert result.outcome == "fixed"
@@ -117,22 +119,24 @@ def test_fix_tiny_triangles_on_a_thin_tube():
 
 
 def test_fold_over_is_fixed_without_moving_the_surface():
-    import trimesh
+    import open3d as o3d
 
     vs, fs = _fold_overs()
     entry = next(d for d in check_mesh(vs, fs) if d.kind == "self")
     result = fix_defect(vs, fs, entry)
     assert result.outcome == "fixed"
-    surface = trimesh.Trimesh(vs, fs, process=False)
-    _, distance, _ = trimesh.proximity.closest_point(surface, result.vertices)
+    surface = o3d.t.geometry.RaycastingScene()
+    surface.add_triangles(
+        o3d.core.Tensor(vs.astype(np.float32)), o3d.core.Tensor(fs.astype(np.uint32))
+    )
+    distance = surface.compute_distance(
+        o3d.core.Tensor(result.vertices.astype(np.float32))
+    ).numpy()
     assert distance.max() < 2
 
 
 def _two_distant_defects():
-    import trimesh
-
-    sphere = trimesh.creation.icosphere(subdivisions=5, radius=100)
-    vs, fs = np.asarray(sphere.vertices, float), np.asarray(sphere.faces).copy()
+    vs, fs = _icosphere(subdivisions=5, radius=100.0)
     top, bottom = int(np.argmax(vs[:, 2])), int(np.argmin(vs[:, 2]))
     flip = np.flatnonzero(np.isin(fs, top).any(axis=1))[0]
     fs[flip] = fs[flip, ::-1]

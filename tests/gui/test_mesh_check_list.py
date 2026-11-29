@@ -1,7 +1,7 @@
 import numpy as np
 import open3d as o3d
 import pytest
-import trimesh
+from operations.test_mesh_check import _icosphere
 from qtpy.QtCore import QEvent, QPointF, Qt
 from qtpy.QtGui import QMouseEvent
 from qtpy.QtWidgets import QApplication
@@ -71,8 +71,7 @@ def test_unticked_kind_is_not_shown(qapp, all_kinds_shown):
 
 
 def test_unticked_tiny_triangles_are_not_shown(qapp, all_kinds_shown):
-    sphere = trimesh.creation.icosphere(subdivisions=3, radius=10)
-    vertices, faces = sphere.vertices, sphere.faces
+    vertices, faces = _icosphere()
     a, b, c = faces[0]
     point = vertices[a] + 0.03 * (vertices[b] - vertices[a])
     point += 0.01 * (vertices[c] - vertices[a])
@@ -135,8 +134,7 @@ def test_large_mesh_is_checked_in_a_worker_job(qapp, all_kinds_shown, monkeypatc
     )
     checked = []
     container_list._defect_notifier().checked.connect(lambda: checked.append(1))
-    sphere = trimesh.creation.icosphere(subdivisions=6, radius=100)
-    vs, fs = np.asarray(sphere.vertices, float), np.asarray(sphere.faces)
+    vs, fs = _icosphere(subdivisions=6, radius=100.0)
     model = TriangularMesh(to_open3d(vs, fs[1:]), repair=False)
     assert shown_defects(model) == []
     func, callback, args = submitted.pop()

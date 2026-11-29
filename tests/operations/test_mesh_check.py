@@ -1,6 +1,5 @@
 import numpy as np
 import open3d as o3d
-import trimesh
 
 from mosaic.meshing.defects.check import check_mesh
 from mosaic.meshing.utils import to_open3d
@@ -89,9 +88,12 @@ def test_checking_one_mesh_does_not_block_another(monkeypatch):
     assert elapsed < 0.5
 
 
-def _icosphere():
-    sphere = trimesh.creation.icosphere(subdivisions=3, radius=10)
-    return np.asarray(sphere.vertices, float), np.asarray(sphere.faces)
+def _icosphere(subdivisions=3, radius=10.0):
+    sphere = o3d.geometry.TriangleMesh.create_icosahedron(radius)
+    sphere = sphere.subdivide_midpoint(subdivisions)
+    vs = np.asarray(sphere.vertices, float)
+    vs = radius * vs / np.linalg.norm(vs, axis=1, keepdims=True)
+    return vs, np.asarray(sphere.triangles, np.int64)
 
 
 def _split_sliver(vs, fs, face):

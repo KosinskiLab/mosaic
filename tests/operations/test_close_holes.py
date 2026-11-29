@@ -135,12 +135,10 @@ def test_fill_loop_keeps_the_patch_when_fairing_fails(monkeypatch):
 
 
 def _noisy_sphere():
-    import trimesh
+    from .test_mesh_check import _icosphere
 
-    sphere = trimesh.creation.icosphere(subdivisions=6, radius=100)
-    vs = np.asarray(sphere.vertices, float)
-    vs = vs + np.random.default_rng(0).normal(0, 0.5, vs.shape)
-    return vs, np.asarray(sphere.faces)
+    vs, fs = _icosphere(subdivisions=6, radius=100.0)
+    return vs + np.random.default_rng(0).normal(0, 0.5, vs.shape), fs
 
 
 def test_fairing_a_patch_matches_the_whole_mesh_solve():
