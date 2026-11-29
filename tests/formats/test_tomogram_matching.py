@@ -19,6 +19,7 @@ from mosaic.formats.tomogram_matching import (
     match_tomograms,
     pending_changes,
     resolve_note,
+    scan_files,
     scan_tomograms,
     status_text,
     write_tomogram_links,
@@ -362,3 +363,36 @@ def test_write_links_continues_on_unexpected_error(tmp_path, monkeypatch):
     assert result.paths == {str(legacy): converted}
     assert set(result.errors) == {str(legacy)}
     assert read_session_meta(good)["tomogram"] == "/t/b.mrc"
+
+
+def test_several_files_detect_a_key_that_splits_files_per_session():
+    sessions = [
+        f"/s/{n}_membrane.mosaic"
+        for n in ("PR8-TS3", "PR8-TS4", "PR8oligo-TS33", "PR8-TS1")
+    ]
+    files = [
+        f"/f/{n}.star"
+        for n in (
+            "PR8-TS3_ha",
+            "PR8-TS3_na",
+            "PR8-TS4_ha",
+            "PR8-TS4_na",
+            "PR8oligo-TS33_ha",
+        )
+    ]
+    key = detect_key(sessions, files, several=True)
+    matches = match_tomograms(sessions, files, key=key)
+    assert [len(m.candidates) for m in matches] == [2, 2, 1, 0]
+
+
+def test_scan_files_lists_every_file_but_hidden_ones(tmp_path):
+    (tmp_path / "a.star").touch()
+    (tmp_path / "b.obj").touch()
+    (tmp_path / ".DS_Store").touch()
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "c.star").touch()
+
+    flat = scan_files(str(tmp_path))
+    assert [os.path.basename(p) for p in flat] == ["a.star", "b.obj"]
+    deep = scan_files(str(tmp_path), recursive=True)
+    assert [os.path.basename(p) for p in deep] == ["a.star", "b.obj", "c.star"]

@@ -37,6 +37,7 @@ __all__ = [
     "outcome",
     "pending_changes",
     "resolve_note",
+    "scan_files",
     "scan_tomograms",
     "status_text",
     "write_tomogram_links",
@@ -85,6 +86,36 @@ def scan_tomograms(folder: str, recursive: bool = False) -> list[str]:
             if is_volume_file(os.path.join(root, f))
         )
         dirs[:] = [] if not recursive else [d for d in dirs if d not in zarr]
+
+    return sorted(found, key=natural_sort_key)
+
+
+def scan_files(folder: str, recursive: bool = False) -> list[str]:
+    """
+    List the regular files in a folder, skipping hidden ones.
+
+    Parameters
+    ----------
+    folder : str
+        Folder to scan.
+    recursive : bool, optional
+        Descend into subfolders. Defaults to False.
+
+    Returns
+    -------
+    list of str
+        Absolute paths in natural sort order.
+    """
+    found = []
+    for root, dirs, files in os.walk(os.path.abspath(folder)):
+        dirs.sort()
+        found.extend(
+            os.path.join(root, f)
+            for f in files
+            if not f.startswith(".") and os.path.isfile(os.path.join(root, f))
+        )
+        if not recursive:
+            dirs[:] = []
 
     return sorted(found, key=natural_sort_key)
 
@@ -184,6 +215,8 @@ def detect_key(
     tomogram_paths: list[str],
     root: str | None = None,
     case_sensitive: bool = False,
+    *,
+    several: bool = False,
 ) -> str | None:
     r"""
     Suggest the key that pairs the most sessions with a tomogram.
@@ -191,7 +224,9 @@ def detect_key(
     Candidates are the runs of name parts found in the most session names,
     with digit runs as ``\d+``. Keys rank by sessions with exactly one
     tomogram, then sessions with any, then fewer candidates, then fewer
-    ``\d+`` and longer keys.
+    ``\d+`` and longer keys. With ``several``, sessions take multiple files
+    and keys rank by files belonging to exactly one session, then sessions
+    with any file, then fewer ``\d+`` and longer keys.
 
     Parameters
     ----------
@@ -203,6 +238,9 @@ def detect_key(
         Folder the tomogram names are taken relative to.
     case_sensitive : bool, optional
         Compare keys case sensitively. Defaults to False.
+    several : bool, optional
+        Rank keys for sessions that take several files each. Defaults to
+        False.
 
     Returns
     -------
@@ -237,14 +275,27 @@ def detect_key(
         paired = [len(m.candidates) for m in matches if m.candidates]
         if not paired:
             continue
-        score = (
-            paired.count(1),
-            len(paired),
-            -sum(paired),
-            -key.count(r"\d+"),
-            len(key),
-            key,
-        )
+        if several:
+            owners = {}
+            for m in matches:
+                for path in m.candidates:
+                    owners[path] = owners.get(path, 0) + 1
+            score = (
+                sum(n == 1 for n in owners.values()),
+                len(paired),
+                -key.count(r"\d+"),
+                len(key),
+                key,
+            )
+        else:
+            score = (
+                paired.count(1),
+                len(paired),
+                -sum(paired),
+                -key.count(r"\d+"),
+                len(key),
+                key,
+            )
         if best_score is None or score > best_score:
             best, best_score = key, score
     return best
