@@ -19,7 +19,6 @@ from qtpy.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
-    QLineEdit,
     QPushButton,
     QStyle,
     QStyleOptionComboBox,
@@ -35,6 +34,7 @@ from ..pipeline._utils import natural_sort_key, strip_extension
 from ..stylesheets import Colors
 from ..widgets.dock import CheckableMenu, style_popup
 from ..widgets.segmented_control import SegmentedControl
+from ..widgets.settings import create_setting_widget, get_widget_value
 from .link_tomograms import LinkTomogramsDialog, _field_label
 
 __all__ = ["AddToSessionsDialog"]
@@ -288,12 +288,10 @@ class AddToSessionsDialog(LinkTomogramsDialog):
 
     def options(self) -> dict:
         """Return the sampling rate, offset and replace flag chosen for the import."""
-        manual = self.import_mode.currentText() == "Manual"
+        sampling_rate, offset = self._manual_values()
         return {
-            "sampling_rate": (
-                float(self.overrides["Sampling rate"].text()) if manual else None
-            ),
-            "offset": float(self.overrides["Offset"].text()) if manual else 0.0,
+            "sampling_rate": sampling_rate,
+            "offset": offset or 0.0,
             "replace": self.replace.isChecked(),
         }
 
@@ -319,20 +317,29 @@ class AddToSessionsDialog(LinkTomogramsDialog):
         fields.setContentsMargins(0, 0, 0, 0)
         fields.setSpacing(8)
         self.overrides = {}
-        for name, value in (("Sampling rate", "1.0"), ("Offset", "0")):
-            edit = QLineEdit(value)
-            edit.setFixedHeight(Colors.WIDGET_HEIGHT)
+        for name, low, default in (
+            ("Sampling rate", 1e-8, 1.0),
+            ("Offset", -1e32, 0.0),
+        ):
+            edit = create_setting_widget(
+                {
+                    "label": name,
+                    "type": "text",
+                    "min": low,
+                    "max": 1e32,
+                    "default": default,
+                }
+            )
             edit.setFixedWidth(72)
             edit.setStyleSheet("padding: 0px 8px;")
+            edit.textChanged.connect(self._check_manual)
             fields.addWidget(_field_label(name))
             fields.addWidget(edit)
             fields.addSpacing(16)
             self.overrides[name] = edit
         fields.addStretch(1)
         self.manual.setVisible(False)
-        self.import_mode.selectionChanged.connect(
-            lambda text: self.manual.setVisible(text == "Manual")
-        )
+        self.import_mode.selectionChanged.connect(self._on_mode)
         mode_row.addWidget(self.manual)
         mode_row.addStretch(1)
 
@@ -342,6 +349,27 @@ class AddToSessionsDialog(LinkTomogramsDialog):
         layout = self.layout()
         layout.insertSpacing(layout.indexOf(self.footer), 16)
         layout.insertLayout(layout.indexOf(self.footer), grid)
+        return None
+
+    def _manual_values(self) -> tuple[float | None, float | None]:
+        if self.import_mode.currentText() != "Manual":
+            return None, 0.0
+        values = []
+        for field in self.overrides.values():
+            try:
+                values.append(get_widget_value(field))
+            except ValueError:
+                values.append(None)
+        return values[0], values[1]
+
+    def _on_mode(self, text: str) -> None:
+        self.manual.setVisible(text == "Manual")
+        return self._check_manual()
+
+    def _check_manual(self) -> None:
+        manual = self.import_mode.currentText() == "Manual"
+        valid = not manual or None not in self._manual_values()
+        self.footer.accept_button.setEnabled(valid)
         return None
 
     def _rescan(self) -> None:

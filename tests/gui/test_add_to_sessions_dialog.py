@@ -3,6 +3,7 @@ import os
 import pytest
 from qtpy.QtCore import QEvent, QPointF, Qt
 from qtpy.QtGui import QMouseEvent
+from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
 from mosaic.dialogs.add_to_sessions import AddToSessionsDialog
@@ -111,3 +112,28 @@ def test_auto_and_manual_options(dialog):
     options = dialog.options()
     assert options["sampling_rate"] == 13.48
     assert options["offset"] == 5.0
+
+
+def test_invalid_manual_fields_never_break_options_and_disable_add(dialog):
+    dialog.import_mode._select(1)
+    add = dialog.footer.accept_button
+    for field in dialog.overrides.values():
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, "abc")
+    options = dialog.options()
+    assert isinstance(options["sampling_rate"], float)
+    assert isinstance(options["offset"], float)
+    assert add.isEnabled()
+
+    for text in ("", "-"):
+        field = dialog.overrides["Offset"]
+        field.setText(text)
+        dialog.options()
+        assert not add.isEnabled()
+    dialog.overrides["Offset"].setText("3")
+    assert add.isEnabled()
+    dialog.overrides["Sampling rate"].setText("")
+    assert not add.isEnabled()
+    dialog.import_mode._select(0)
+    assert add.isEnabled()
