@@ -234,7 +234,9 @@ class SculptController:
         self._overlay.attach(renderer)
         self._erase_preview = ErasePreview(renderer, TOOL_BY_ID["erase"].color)
         self._connect_preview = ConnectPreview(
-            renderer, TOOL_BY_ID["connect"].color, QColor(Colors.WARNING).getRgbF()[:3]
+            renderer,
+            QColor(Colors.SUCCESS).getRgbF()[:3],
+            QColor(Colors.WARNING).getRgbF()[:3],
         )
         if self.session is not None:
             self._apply_tool_color(self.session.tool)
