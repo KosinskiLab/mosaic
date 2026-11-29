@@ -32,7 +32,7 @@ from .adapter import (
 from .connect import (
     ConnectPreview,
     add_connection,
-    next_strip_edge,
+    next_base_edge,
     remove_connection,
 )
 from .erase import ErasePreview, faces_under_brush
@@ -163,6 +163,7 @@ class SculptController:
         self._erase_hover: ErasePreview | None = None
         self._erase_centres: np.ndarray | None = None
         self._connect_picks: list[int] = []
+        self._connect_triangle: tuple[int, int, int] | None = None
         self._connect_preview: ConnectPreview | None = None
         self._connect_shown: tuple | None = None
         self.radius_bounds: tuple[float, float] = (0.5, 500.0)
@@ -551,8 +552,8 @@ class SculptController:
 
     @property
     def connect_picks(self) -> tuple[int, ...]:
-        """Vertices picked with Connect, oldest first."""
-        return tuple(self._connect_picks)
+        """Vertices picked with Connect, or the strip's last triangle."""
+        return tuple(self._connect_triangle or self._connect_picks)
 
     def _snap_connect(self, hit: MeshHit | None) -> int:
         """Return the vertex Connect snaps to at ``hit``, -1 for none."""
@@ -568,25 +569,37 @@ class SculptController:
         if self._connect_preview is None or self.session is None:
             return None
         snapped = self._snap_connect(hit)
-        picks = self._connect_picks
         # Rebuilding the preview uploads the whole mesh, so skip unchanged states.
-        state = (snapped, tuple(picks))
+        state = (snapped, self.connect_picks)
         if state == self._connect_shown:
             return None
         self._connect_shown = state
 
         target = self.session.target
         index = target.connect_index
+        base = self._connect_base(snapped)
         edges, ghost, valid = index.edges, None, True
-        if len(picks) == 2:
-            edges = np.vstack([edges, [picks]])
+        if base:
+            edges = np.vstack([edges, [base]])
             if snapped >= 0:
-                ghost = index.plan(target.vs, [*picks, snapped]).row
+                ghost = index.plan(target.vs, [*base, snapped]).row
                 valid = ghost is not None
                 if not valid:
-                    ghost = np.array([*picks, snapped])
-        self._connect_preview.show(target.vs, edges, picks, ghost, valid, snapped)
+                    ghost = np.array([*base, snapped])
+        dots = base or self._connect_picks
+        self._connect_preview.show(target.vs, edges, dots, ghost, valid, snapped)
         return None
+
+    def _connect_base(self, snapped: int) -> list[int]:
+        """Return the edge a triangle reaching ``snapped`` grows from, if any."""
+        triangle = self._connect_triangle
+        if triangle is None:
+            return self._connect_picks if len(self._connect_picks) == 2 else []
+        target = self.session.target
+        index = target.connect_index
+        faces = index.faces[index.around(triangle)]
+        base = next_base_edge(target.vs, faces, triangle, snapped)
+        return [] if base is None else list(base)
 
     def _redraw_connect(self) -> None:
         """Draw the boundary again when Connect is active, as no hover will."""
@@ -604,15 +617,16 @@ class SculptController:
     def _click_connect(self, hit: MeshHit) -> None:
         """Pick the snapped vertex, adding a triangle once two are picked."""
         snapped = self._snap_connect(hit)
-        picks = self._connect_picks
+        picks = self.connect_picks
         if snapped < 0 or (picks and picks[-1] == snapped):
             return None
-        if len(picks) < 2:
+        base = self._connect_base(snapped)
+        if not base:
             if not picks and not self._connect_hinted:
                 self._connect_hinted = True
                 self._say("Esc or a right click starts a new strip")
             self._connect_picks = [*picks, snapped]
-        elif not self._commit_connect([*picks, snapped]):
+        elif not self._commit_connect([*base, snapped]):
             return None
         self._connect_shown = None
         self._show_connect(hit)
@@ -646,13 +660,17 @@ class SculptController:
             self._say("Turned the smaller piece over so the windings agree")
         if self._topology_callback is not None:
             self._topology_callback()
-        self._connect_picks = next_strip_edge(target.connect_index, picks)
+        index = target.connect_index
+        triangle = tuple(int(p) for p in picks)
+        if next_base_edge(target.vs, index.faces[index.around(picks)], triangle, -1):
+            self._connect_triangle = triangle
         return True
 
     def _clear_connect(self) -> bool:
         """Drop the picks and hide the preview; True when there were picks."""
-        had_picks = bool(self._connect_picks)
+        had_picks = bool(self.connect_picks)
         self._connect_picks = []
+        self._connect_triangle = None
         self._connect_shown = None
         if self._connect_preview is not None:
             self._connect_preview.hide()

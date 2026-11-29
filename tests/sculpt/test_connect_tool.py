@@ -8,6 +8,7 @@ from qtpy.QtCore import QEvent, Qt
 from qtpy.QtGui import QAction, QKeyEvent, QKeySequence
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QMainWindow, QWidget
+from vtkmodules.util import numpy_support
 
 from mosaic.geometry import Geometry
 from mosaic.meshing.utils import _orientation_conflicts, to_open3d
@@ -236,6 +237,16 @@ def test_click_on_another_mesh_hints_and_keeps_the_binding():
     assert np.array_equal(_faces(controller), faces)
 
 
+def _ghost(renderer):
+    for actor in renderer.GetActors():
+        polys = actor.GetMapper().GetInput().GetPolys()
+        if polys.GetNumberOfCells():
+            return set(
+                numpy_support.vtk_to_numpy(polys.GetConnectivityArray()).tolist()
+            )
+    return set()
+
+
 def _line_actors(renderer):
     return [
         a
@@ -255,6 +266,28 @@ def test_strip_pivots_when_the_last_edge_is_closed():
     faces = geometry.model.triangles
     assert len(faces) == count + 3
     assert set(faces[-1].tolist()) == {16, 14, 17}
+
+
+def test_strip_grows_on_the_side_nearest_the_cursor():
+    v1, f1 = grid(4)
+    v2, f2 = grid(4, x0=5.0)
+    controller, geometry, renderer, _ = _connect(
+        np.vstack([v1, v2]), np.vstack([f1, f2 + len(v1)])
+    )
+    _click(controller, 13, 17, 12)
+    _aim(controller, 14)
+    assert _ghost(renderer) == {13, 17, 14}
+    _click(controller, 14)
+    assert set(geometry.model.triangles[-1].tolist()) == {13, 17, 14}
+
+
+def test_strip_ends_when_no_edge_is_left_open():
+    vertices, faces = grid(4)
+    hole = next(i for i, f in enumerate(faces) if set(f) == {5, 9, 10})
+    controller, geometry, _, _ = _connect(vertices, np.delete(faces, hole, axis=0))
+    _click(controller, 5, 9, 10)
+    assert len(geometry.model.triangles) == len(faces)
+    assert controller.connect_picks == ()
 
 
 def test_bridging_opposite_pieces_flips_one_in_the_same_undo_step():

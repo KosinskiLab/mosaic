@@ -9,6 +9,7 @@ from mosaic.sculpt.connect import (
     add_connection,
     boundary_edges,
     connect_triangle,
+    next_base_edge,
     plan_triangle,
     remove_connection,
     snap_vertex,
@@ -206,12 +207,19 @@ def test_index_answers_like_the_whole_mesh():
         assert (plan.row is None) == (expected.row is None)
         assert plan.row is None or np.array_equal(plan.row, expected.row)
         assert np.array_equal(plan.flip, expected.flip)
-    assert index.edge_faces(6, 7) == 2
-    assert index.edge_faces(6, 9) == 1
-    assert index.edge_faces(0, 8) == 0
 
 
 def test_index_flips_whole_pieces():
     vertices, faces, left, _ = opposite_pieces(4)
     plan = ConnectIndex(vertices, faces).plan(vertices, [9, 7, 10])
     assert np.array_equal(plan.flip, left)
+
+
+def test_base_edge_follows_the_snapped_vertex():
+    vertices, faces = two_patches()
+    vertices = np.vstack([vertices, [[3.0, -1.0, 0.0]]])
+    faces = np.vstack([faces, [[6, 9, 7]]])
+    assert set(next_base_edge(vertices, faces, (6, 9, 7), 10)) == {9, 7}
+    assert set(next_base_edge(vertices, faces, (6, 9, 7), 18)) == {6, 9}
+    closed = np.vstack([faces, [[9, 6, 18]], [[7, 9, 10]]])
+    assert next_base_edge(vertices, closed, (6, 9, 7), 10) is None

@@ -21,7 +21,7 @@ __all__ = [
     "boundary_edges",
     "connect_triangle",
     "face_pieces",
-    "next_strip_edge",
+    "next_base_edge",
     "plan_triangle",
     "remove_connection",
     "snap_vertex",
@@ -342,27 +342,51 @@ def remove_connection(
     return _rewind(faces, np.asarray(flipped, dtype=np.int64).reshape(-1, 3))
 
 
-def next_strip_edge(index: "ConnectIndex", picks: Sequence[int]) -> list[int]:
-    """Return the edge the next triangle of a strip grows from.
+def next_base_edge(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    triangle: Sequence[int],
+    snapped: int,
+) -> tuple[int, int] | None:
+    """Return the edge of a strip's last triangle the next one grows from.
 
     Parameters
     ----------
-    index : ConnectIndex
-        Lookups of the mesh after the triangle through ``picks`` was added.
-    picks : sequence of int
-        The three vertices of that triangle, in click order.
+    vertices : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    faces : np.ndarray
+        Triangles including ``triangle``, at least those around it.
+    triangle : sequence of int
+        Vertices of the strip's last triangle.
+    snapped : int
+        Vertex the next triangle would reach, -1 for none.
 
     Returns
     -------
-    list of int
-        The triangle's open edge through its last pick, preferring the one
-        through the second pick, or an empty list when both are closed.
+    tuple of int or None
+        The edge of ``triangle`` used by no other face that lies nearest
+        ``snapped``, measured to the edge's segment, the first such edge
+        when ``snapped`` is -1, and None when every edge is shared.
     """
-    first, second, last = (int(p) for p in picks)
-    for other in (second, first):
-        if index.edge_faces(other, last) == 1:
-            return [other, last]
-    return []
+    faces = np.asarray(faces).reshape(-1, 3)
+    tri = [int(v) for v in triangle]
+    edges = [(tri[i], tri[(i + 1) % 3]) for i in range(3)]
+    edges = [
+        (u, v)
+        for u, v in edges
+        if int(((faces == u).any(axis=1) & (faces == v).any(axis=1)).sum()) == 1
+    ]
+    if not edges or snapped < 0:
+        return edges[0] if edges else None
+
+    point = vertices[snapped]
+
+    def distance(edge: tuple[int, int]) -> float:
+        a, b = vertices[list(edge)]
+        t = np.clip((point - a) @ (b - a) / ((b - a) @ (b - a)), 0.0, 1.0)
+        return float(np.linalg.norm(a + t * (b - a) - point))
+
+    return min(edges, key=distance)
 
 
 class ConnectIndex:
@@ -414,7 +438,8 @@ class ConnectIndex:
         np.ndarray
             Sorted triangle indices.
         """
-        start, stop = self._offsets[ids], self._offsets[np.asarray(ids) + 1]
+        ids = np.asarray(ids, dtype=np.int64)
+        start, stop = self._offsets[ids], self._offsets[ids + 1]
         return np.unique(
             np.concatenate([self._faces_of[a:b] for a, b in zip(start, stop)])
         )
@@ -444,22 +469,6 @@ class ConnectIndex:
             return -1
         rows = np.concatenate([[face], self.around(self.faces[face])])
         return snap_vertex(vertices, self.faces[rows], 0, point, boundary, self.reach)
-
-    def edge_faces(self, u: int, v: int) -> int:
-        """Return how many triangles use the edge between two vertices.
-
-        Parameters
-        ----------
-        u, v : int
-            Vertex indices.
-
-        Returns
-        -------
-        int
-            Number of triangles containing both vertices.
-        """
-        rows = self._faces_of[self._offsets[u] : self._offsets[u + 1]]
-        return int((self.faces[rows] == v).any(axis=1).sum())
 
     def plan(self, vertices: np.ndarray, picks: Sequence[int]) -> Connection:
         """Return what ``plan_triangle`` returns on the whole mesh.
