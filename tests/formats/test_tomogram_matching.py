@@ -366,23 +366,23 @@ def test_write_links_continues_on_unexpected_error(tmp_path, monkeypatch):
 
 
 def test_several_files_detect_a_key_that_splits_files_per_session():
-    sessions = [
-        f"/s/{n}_membrane.mosaic"
-        for n in ("PR8-TS3", "PR8-TS4", "PR8oligo-TS33", "PR8-TS1")
-    ]
+    sessions = [f"/s/TS{i}_a.mosaic" for i in (3, 4, 5)]
     files = [
-        f"/f/{n}.star"
-        for n in (
-            "PR8-TS3_ha",
-            "PR8-TS3_na",
-            "PR8-TS4_ha",
-            "PR8-TS4_na",
-            "PR8oligo-TS33_ha",
+        f"/f/TS{i}_{tag}_{n}.star"
+        for i, tag, n in (
+            (3, "a", 1),
+            (3, "a", 2),
+            (3, "b", 1),
+            (4, "a", 1),
+            (4, "a", 2),
+            (4, "b", 1),
+            (5, "a", 1),
         )
     ]
     key = detect_key(sessions, files, several=True)
     matches = match_tomograms(sessions, files, key=key)
-    assert [len(m.candidates) for m in matches] == [2, 2, 1, 0]
+    assert [len(m.candidates) for m in matches] == [3, 3, 1]
+    assert detect_key(sessions, files) != key
 
 
 def test_scan_files_lists_every_file_but_hidden_ones(tmp_path):
