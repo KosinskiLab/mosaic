@@ -68,7 +68,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("grab", "2", "2  Grab", (0.98, 0.75, 0.18)),
     ToolSpec("smooth", "3", "3  Smooth", (0.18, 0.62, 0.78)),
     ToolSpec("patch", "4", "4  Patch", (0.72, 0.32, 0.78)),
-    ToolSpec("connect", "5", "5  Connect", (0.32, 0.70, 0.40), brush=False),
+    ToolSpec("connect", "5", "5  Connect", (0.090, 0.549, 0.396), brush=False),
 )
 
 # Plain viewing has no button or hotkey; pressing the active tool again returns to it.

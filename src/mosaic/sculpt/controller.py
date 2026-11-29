@@ -240,7 +240,7 @@ class SculptController:
         )
         self._connect_preview = ConnectPreview(
             renderer,
-            QColor(Colors.SUCCESS).getRgbF()[:3],
+            TOOL_BY_ID["connect"].color,
             QColor(Colors.WARNING).getRgbF()[:3],
         )
         if self.session is not None:
