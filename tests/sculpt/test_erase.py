@@ -166,3 +166,26 @@ def test_hover_shows_the_triangles_a_click_would_select():
         assert {tuple(sorted(r)) for r in shown.tolist()} == {
             tuple(sorted(r)) for r in fs[selected].tolist()
         }
+
+
+def test_hover_does_not_build_the_connect_lookups(monkeypatch):
+    from mosaic.sculpt import session
+
+    def refuse(*args, **kwargs):
+        raise AssertionError
+
+    monkeypatch.setattr(session, "ConnectIndex", refuse)
+    controller, geometry = _sculpt(radius=0.2)
+    controller.bind_renderer(vtk.vtkRenderer())
+    controller.bind_mesh_actor(vtk.vtkActor())
+    controller.set_tool("erase")
+    vs, fs = geometry.model.vertices, geometry.model.triangles
+    controller._pick = MagicMock(
+        return_value=MeshHit(
+            world_position=vs[fs[17]].mean(axis=0),
+            normal=np.array([0.0, 0.0, 1.0]),
+            face=17,
+        )
+    )
+    controller.handle_event(EventKind.MOUSE_MOVE, 5, 5)
+    assert controller._erase_hover._actor is not None

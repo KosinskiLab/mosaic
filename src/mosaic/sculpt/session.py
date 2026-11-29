@@ -13,7 +13,7 @@ import igl
 import numpy as np
 from numpy.typing import DTypeLike
 
-from .connect import ConnectIndex
+from .connect import ConnectIndex, VertexFaces
 from .tools import build_adjacency, compute_boundary_mask
 
 __all__ = [
@@ -79,7 +79,15 @@ def _opt_copy(arr: np.ndarray | None, dtype: DTypeLike) -> np.ndarray | None:
 class SculptTarget:
     """Working buffers for one mesh under sculpt."""
 
-    __slots__ = ("vs", "fs", "_adjacency", "_normals", "_boundary_mask", "_connect")
+    __slots__ = (
+        "vs",
+        "fs",
+        "_adjacency",
+        "_normals",
+        "_boundary_mask",
+        "_vertex_faces",
+        "_connect",
+    )
 
     def __init__(self, vs: np.ndarray, fs: np.ndarray) -> None:
         self.vs = np.ascontiguousarray(vs, dtype=np.float64)
@@ -87,6 +95,7 @@ class SculptTarget:
         self._adjacency = None
         self._normals: np.ndarray | None = None
         self._boundary_mask: np.ndarray | None = None
+        self._vertex_faces: VertexFaces | None = None
         self._connect: ConnectIndex | None = None
 
     @property
@@ -117,10 +126,17 @@ class SculptTarget:
         return self._boundary_mask
 
     @property
+    def vertex_faces(self) -> VertexFaces:
+        """Triangles around each vertex, rebuilt after a topology change."""
+        if self._vertex_faces is None:
+            self._vertex_faces = VertexFaces(self.fs, self.n)
+        return self._vertex_faces
+
+    @property
     def connect_index(self) -> ConnectIndex:
         """Lookups for the Connect tool, rebuilt after a topology change."""
         if self._connect is None:
-            self._connect = ConnectIndex(self.vs, self.fs)
+            self._connect = ConnectIndex(self.vs, self.fs, self.vertex_faces)
         return self._connect
 
     def invalidate_normals(self) -> None:
@@ -133,6 +149,7 @@ class SculptTarget:
         self._adjacency = None
         self._normals = None
         self._boundary_mask = None
+        self._vertex_faces = None
         self._connect = None
 
 

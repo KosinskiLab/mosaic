@@ -518,7 +518,7 @@ class SculptController:
         rows = [hit.face]
         active = self._brush_active(hit).indices
         if active.size:
-            rows = np.union1d(rows, target.connect_index.around(active))
+            rows = np.union1d(rows, target.vertex_faces.around(active))
         rows = np.asarray(rows, dtype=np.int64)
         selected = faces_under_brush(
             target.vs[target.fs[rows]].mean(axis=1),

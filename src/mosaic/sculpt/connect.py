@@ -389,41 +389,22 @@ def next_base_edge(
     return min(edges, key=distance)
 
 
-class ConnectIndex:
-    """Per-mesh lookups that keep Connect's queries local on large meshes.
+class VertexFaces:
+    """Triangles around each vertex, so queries stay local on large meshes.
 
     Parameters
     ----------
-    vertices : np.ndarray
-        Vertex coordinates, shape (N, 3).
     faces : np.ndarray
         Triangles, shape (M, 3).
-
-    Attributes
-    ----------
-    faces : np.ndarray
-        The triangles the lookups were built from, shape (M, 3).
-    edges : np.ndarray
-        Boundary edges, shape (K, 2).
-    reach : float
-        Median edge length, the distance within which snapping prefers a
-        boundary vertex.
+    n : int
+        Number of vertices.
     """
 
-    def __init__(self, vertices: np.ndarray, faces: np.ndarray):
-        self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
-        self.edges = boundary_edges(self.faces)
-        directed = _directed_edges(self.faces)
-        lengths = np.linalg.norm(
-            vertices[directed[:, 0]] - vertices[directed[:, 1]], axis=1
-        )
-        self.reach = float(np.median(lengths)) if len(lengths) else 0.0
-
-        flat = self.faces.ravel()
+    def __init__(self, faces: np.ndarray, n: int):
+        flat = np.asarray(faces, dtype=np.int64).ravel()
         order = np.argsort(flat, kind="stable")
         self._faces_of = order // 3
-        self._offsets = np.searchsorted(flat[order], np.arange(len(vertices) + 1))
-        self._pieces: tuple[np.ndarray, np.ndarray] | None = None
+        self._offsets = np.searchsorted(flat[order], np.arange(n + 1))
 
     def around(self, ids: Sequence[int]) -> np.ndarray:
         """Return the triangles that use any of the given vertices.
@@ -443,6 +424,51 @@ class ConnectIndex:
         return np.unique(
             np.concatenate([self._faces_of[a:b] for a, b in zip(start, stop)])
         )
+
+
+class ConnectIndex:
+    """Per-mesh lookups that keep Connect's queries local on large meshes.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    faces : np.ndarray
+        Triangles, shape (M, 3).
+    lookup : VertexFaces, optional
+        Triangles around each vertex, built from ``faces`` when not given.
+
+    Attributes
+    ----------
+    faces : np.ndarray
+        The triangles the lookups were built from, shape (M, 3).
+    edges : np.ndarray
+        Boundary edges, shape (K, 2).
+    reach : float
+        Median edge length, the distance within which snapping prefers a
+        boundary vertex.
+    """
+
+    def __init__(
+        self,
+        vertices: np.ndarray,
+        faces: np.ndarray,
+        lookup: VertexFaces | None = None,
+    ):
+        self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+        self.edges = boundary_edges(self.faces)
+        directed = _directed_edges(self.faces)
+        lengths = np.linalg.norm(
+            vertices[directed[:, 0]] - vertices[directed[:, 1]], axis=1
+        )
+        self.reach = float(np.median(lengths)) if len(lengths) else 0.0
+
+        self._lookup = lookup or VertexFaces(self.faces, len(vertices))
+        self._pieces: tuple[np.ndarray, np.ndarray] | None = None
+
+    def around(self, ids: Sequence[int]) -> np.ndarray:
+        """Return the triangles that use any of the given vertices."""
+        return self._lookup.around(ids)
 
     def snap(
         self, vertices: np.ndarray, face: int, point: np.ndarray, boundary: np.ndarray
