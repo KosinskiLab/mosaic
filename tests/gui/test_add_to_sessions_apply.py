@@ -17,6 +17,7 @@ def _app(**attrs):
         "_lock_sessions",
         "_unlock_sessions",
         "_sessions_busy",
+        "_refuse_locked",
         "_save_current_session",
     ):
         setattr(fake, name, MethodType(getattr(App, name), fake))

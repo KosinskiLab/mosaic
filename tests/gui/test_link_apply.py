@@ -1,4 +1,5 @@
-from types import SimpleNamespace
+import os
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -39,6 +40,7 @@ def _save(path, widget):
         cdata=SimpleNamespace(to_file=Mock(side_effect=session_save_path)),
         _on_session_path_changed=Mock(),
     )
+    fake._refuse_locked = MethodType(App._refuse_locked, fake)
     fake._save_current_session = lambda: App._save_current_session(fake)
     if widget is not None:
         fake._session_list_widget = widget
@@ -96,15 +98,37 @@ def test_redirect_of_open_session_updates_recent():
     fake._add_file_to_recent.assert_called_once_with("a.mosaic")
 
 
-@pytest.mark.parametrize("typed", ["x.pickle", "x", "x.mosaic"])
-def test_save_as_writes_mosaic(typed, monkeypatch):
+def _save_as(typed, monkeypatch, locked=()):
     dialog = MagicMock()
     dialog.return_value.getSaveFileName.return_value = (typed, "")
     monkeypatch.setattr("mosaic.gui.QFileDialog", dialog)
     fake = SimpleNamespace(
         _current_session_path=None,
+        _locked_sessions={os.path.realpath(p) for p in locked},
+        status_indicator=MagicMock(),
         cdata=SimpleNamespace(to_file=Mock(side_effect=session_save_path)),
         _add_file_to_recent=Mock(),
     )
-    App.save_session_as(fake)
+    fake._refuse_locked = MethodType(App._refuse_locked, fake)
+    return fake, App.save_session_as(fake)
+
+
+@pytest.mark.parametrize("typed", ["x.pickle", "x", "x.mosaic"])
+def test_save_as_writes_mosaic(typed, monkeypatch):
+    fake, _ = _save_as(typed, monkeypatch)
     fake.cdata.to_file.assert_called_once_with("x.mosaic")
+
+
+def test_save_as_onto_a_locked_path_writes_nothing(tmp_path, monkeypatch):
+    path = str(tmp_path / "a.mosaic")
+    fake, ret = _save_as(path, monkeypatch, locked=[path])
+    assert ret is None
+    fake.cdata.to_file.assert_not_called()
+    fake._add_file_to_recent.assert_not_called()
+    assert fake.status_indicator.show_task.call_args.kwargs["warning"] is True
+
+
+def test_save_as_onto_an_unlocked_path_still_writes(tmp_path, monkeypatch):
+    path = str(tmp_path / "a.mosaic")
+    fake, _ = _save_as(path, monkeypatch, locked=[str(tmp_path / "b.mosaic")])
+    fake.cdata.to_file.assert_called_once_with(path)

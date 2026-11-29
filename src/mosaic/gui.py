@@ -1858,13 +1858,19 @@ class App(QMainWindow):
         self._save_current_session()
         return None
 
+    def _refuse_locked(self, path: str) -> bool:
+        """Warn and return True if a job is writing the session file *path*."""
+        if os.path.realpath(path) not in self._locked_sessions:
+            return False
+        self.status_indicator.show_task(
+            "Session is being written, try again when it finishes", warning=True
+        )
+        return True
+
     def _save_current_session(self):
         """Write the open session to its path and update the session list."""
         path = self._current_session_path
-        if os.path.realpath(path) in self._locked_sessions:
-            self.status_indicator.show_task(
-                "Session is being written, try again when it finishes", warning=True
-            )
+        if self._refuse_locked(path):
             return None
 
         written = self.cdata.to_file(path)
@@ -1896,6 +1902,9 @@ class App(QMainWindow):
         file_path = session_save_path(file_path)
         if not file_path.lower().endswith(".mosaic"):
             file_path += ".mosaic"
+        if self._refuse_locked(file_path):
+            return None
+
         file_path = self.cdata.to_file(file_path)
         self._current_session_path = file_path
         self._add_file_to_recent(file_path)
