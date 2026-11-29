@@ -7,6 +7,7 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 from collections.abc import Callable
+from functools import partial
 from typing import NamedTuple
 
 import numpy as np
@@ -246,6 +247,14 @@ def _fix_piece(
 
     first = 0 if kind == "hole" else 1
     steps = [(_cut_and_fill, rings) for rings in range(first, max_rings + 1)]
+    if kind == "twisted":
+        # Fairing the surface around the cut squashes healthy triangles there.
+        unfaired = partial(_cut_and_fill, n_ring=0)
+        steps = [
+            (attempt, rings)
+            for rings in range(first, max_rings + 1)
+            for attempt in (unfaired, _fill_and_remesh)
+        ]
     if kind == "tiny":
         remesh = [(_remesh_around, rings) for rings in range(2, max_rings + 1)]
         steps = remesh + steps
@@ -276,9 +285,17 @@ def _fix_piece(
 
 
 def _cut_and_fill(
-    vertices: np.ndarray, faces: np.ndarray, seed: np.ndarray, rings: int
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    seed: np.ndarray,
+    rings: int,
+    *,
+    n_ring: int = 2,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Cut ``rings`` rings around ``seed`` and fill the openings inside."""
+    """Cut ``rings`` rings around ``seed`` and fill the openings inside.
+
+    ``n_ring`` rings of existing vertices around each fill are faired with it.
+    """
     import igl
 
     n = len(vertices)
@@ -297,7 +314,7 @@ def _cut_and_fill(
     for loop in igl.boundary_loop_all(new_fs):
         if not new_area[loop].all():
             continue
-        filled = fill_loop(new_vs, new_fs, np.asarray(loop))
+        filled = fill_loop(new_vs, new_fs, np.asarray(loop), n_ring=n_ring)
         if filled is None:
             continue
         added = len(filled[0]) - len(new_vs)
@@ -338,6 +355,21 @@ def _relax_and_remesh(
     """Relax crossing triangles, then remesh the area around them."""
     relaxed, faces, area, _ = _relax_crossings(vertices, faces, seed, steps)
     return _remesh_around(relaxed, faces, np.flatnonzero(area), 2)
+
+
+def _fill_and_remesh(
+    vertices: np.ndarray, faces: np.ndarray, seed: np.ndarray, rings: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Cut and fill without fairing, then remesh one ring around the fill."""
+    new_vs, new_fs, area, origin = _cut_and_fill(vertices, faces, seed, rings, n_ring=0)
+    added = np.flatnonzero(origin < 0)
+    if len(new_fs) == 0 or len(added) == 0:
+        return new_vs, new_fs, area, origin
+    out_vs, out_fs, out_area, out_origin = _remesh_around(new_vs, new_fs, added, 1)
+    kept = out_origin >= 0
+    out_area[kept] |= area[out_origin[kept]]
+    out_origin[kept] = origin[out_origin[kept]]
+    return out_vs, out_fs, out_area, out_origin
 
 
 def _remesh_around(

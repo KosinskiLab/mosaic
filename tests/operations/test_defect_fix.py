@@ -357,3 +357,18 @@ def test_fix_removes_a_loose_pillow_of_two_faces():
     result = fix_defect(vs, fs, found[0], defects=found)
     assert result.outcome == "fixed"
     assert check_mesh(result.vertices, result.faces) == result.defects == []
+
+
+def test_fixing_a_twisted_spot_leaves_existing_vertices_outside_the_change():
+    vs, fs, _ = _twisted_rim()
+    found = check_mesh(vs, fs)
+    result = fix_defect(vs, fs, found[0], defects=found)
+    changed = np.zeros(len(result.vertices), dtype=bool)
+    changed[result.changed] = True
+    original = {tuple(p) for p in np.round(vs, 9).tolist()}
+    kept = np.array(
+        [tuple(p) in original for p in np.round(result.vertices, 9).tolist()]
+    )
+    used = np.zeros(len(result.vertices), dtype=bool)
+    used[result.faces.ravel()] = True
+    assert (kept | changed | ~used).all()
