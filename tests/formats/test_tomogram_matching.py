@@ -385,14 +385,36 @@ def test_several_files_detect_a_key_that_splits_files_per_session():
     assert detect_key(sessions, files) != key
 
 
-def test_scan_files_lists_every_file_but_hidden_ones(tmp_path):
-    (tmp_path / "a.star").touch()
-    (tmp_path / "b.obj").touch()
-    (tmp_path / ".DS_Store").touch()
+def test_scan_files_lists_only_importable_files(tmp_path):
+    for name in (
+        "a.star",
+        "b.obj",
+        "c.mrc",
+        "d.xyz.gz",
+        ".DS_Store",
+        "s.mosaic",
+        "s.pickle",
+        "params.json",
+        "notes.md",
+        "noext",
+    ):
+        (tmp_path / name).touch()
     (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / "c.star").touch()
+    (tmp_path / "sub" / "e.star").touch()
+    (tmp_path / "sub" / "t.mosaic").touch()
 
     flat = scan_files(str(tmp_path))
-    assert [os.path.basename(p) for p in flat] == ["a.star", "b.obj"]
+    assert [os.path.basename(p) for p in flat] == [
+        "a.star",
+        "b.obj",
+        "c.mrc",
+        "d.xyz.gz",
+    ]
     deep = scan_files(str(tmp_path), recursive=True)
-    assert [os.path.basename(p) for p in deep] == ["a.star", "b.obj", "c.star"]
+    assert [os.path.basename(p) for p in deep] == [
+        "a.star",
+        "b.obj",
+        "c.mrc",
+        "d.xyz.gz",
+        "e.star",
+    ]

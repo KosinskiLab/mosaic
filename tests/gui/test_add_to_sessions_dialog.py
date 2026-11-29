@@ -7,7 +7,7 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
 from mosaic.dialogs.add_to_sessions import AddToSessionsDialog
-from mosaic.formats.session import write_session
+from mosaic.formats.session import update_session_meta, write_session
 from mosaic.settings import Settings
 
 
@@ -22,7 +22,8 @@ def dataset(tmp_path, monkeypatch):
     files.mkdir()
     for name in ("TS2_ha.star", "TS3_ha.star", "TS3_na.star"):
         (files / name).write_bytes(b"")
-    monkeypatch.setattr(Settings.ui, "last_tomogram_folder", str(files))
+    monkeypatch.setattr(Settings.ui, "last_add_folder", str(files))
+    monkeypatch.setattr(Settings.ui, "last_tomogram_folder", str(tmp_path))
     return sessions, files
 
 
@@ -178,3 +179,39 @@ def test_sampling_rate_must_be_positive(dialog, text):
     assert not dialog.footer.accept_button.isEnabled()
     rate = dialog.options()["sampling_rate"]
     assert rate is None or rate > 0
+
+
+def test_opens_on_its_own_last_folder(dialog, dataset):
+    _, files = dataset
+    assert dialog.folder_picker.get_path() == str(files)
+
+
+def test_not_seeded_from_tomogram_links(qapp, dataset, monkeypatch, tmp_path):
+    sessions, _ = dataset
+    monkeypatch.setattr(Settings.ui, "last_add_folder", "")
+    for path in sessions.values():
+        update_session_meta(path, {"tomogram": str(tmp_path / "t.mrc")})
+    dlg = AddToSessionsDialog(list(sessions.values()))
+    try:
+        assert dlg.folder_picker.get_path() == ""
+        assert dlg.plan() == {}
+    finally:
+        dlg.close()
+
+
+def test_session_files_are_never_offered(dialog, dataset, tmp_path):
+    sessions, _ = dataset
+    (tmp_path / "TS2_notes.json").write_text("{}")
+    dialog.set_folder(str(tmp_path))
+    offered = [p for files in dialog._candidates.values() for p in files]
+    assert not [p for p in offered if p in sessions.values() or p.endswith(".json")]
+
+
+def test_accept_keeps_the_tomogram_folder(dialog, dataset, tmp_path):
+    _, files = dataset
+    other = tmp_path / "other"
+    other.mkdir()
+    dialog.set_folder(str(other))
+    dialog.accept()
+    assert Settings.ui.last_tomogram_folder == str(tmp_path)
+    assert Settings.ui.last_add_folder == str(other)

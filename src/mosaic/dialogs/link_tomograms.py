@@ -110,7 +110,7 @@ class LinkTomogramsDialog(QDialog):
 
         self._setup_ui()
 
-        folder = initial_folder(self._links, Settings.ui.last_tomogram_folder)
+        folder = self._initial_folder()
         if folder:
             self.set_folder(folder)
         else:
@@ -252,6 +252,9 @@ class LinkTomogramsDialog(QDialog):
         Settings.ui.last_tomogram_folder = self._folder()
         super().accept()
         return None
+
+    def _initial_folder(self) -> str | None:
+        return initial_folder(self._links, Settings.ui.last_tomogram_folder)
 
     def _folder(self) -> str:
         return self.folder_picker.get_path().strip()

@@ -15,9 +15,12 @@ import re
 from dataclasses import dataclass
 
 from ..pipeline._utils import natural_sort_key, strip_extension
+from ._utils import get_extension
+from .parser import resolve_parser
 from .reader import is_volume_file
 from .session import (
     convert_legacy_session,
+    is_session_file,
     read_session_index,
     update_session_meta,
 )
@@ -90,9 +93,19 @@ def scan_tomograms(folder: str, recursive: bool = False) -> list[str]:
     return sorted(found, key=natural_sort_key)
 
 
+def _importable(path: str) -> bool:
+    if is_session_file(path) or not os.path.isfile(path):
+        return False
+    try:
+        resolve_parser(get_extension(path)[1:])
+    except ValueError:
+        return False
+    return True
+
+
 def scan_files(folder: str, recursive: bool = False) -> list[str]:
     """
-    List the regular files in a folder, skipping hidden ones.
+    List the files in a folder that can be imported, leaving out sessions.
 
     Parameters
     ----------
@@ -112,7 +125,7 @@ def scan_files(folder: str, recursive: bool = False) -> list[str]:
         found.extend(
             os.path.join(root, f)
             for f in files
-            if not f.startswith(".") and os.path.isfile(os.path.join(root, f))
+            if not f.startswith(".") and _importable(os.path.join(root, f))
         )
         if not recursive:
             dirs[:] = []

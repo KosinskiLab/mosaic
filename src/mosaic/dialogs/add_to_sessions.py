@@ -16,6 +16,7 @@ from qtpy.QtGui import QColor, QMouseEvent, QPaintEvent
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -33,6 +34,7 @@ from ..formats.session import session_save_path
 from ..formats.tomogram_matching import detect_key, match_tomograms, scan_files
 from ..geometry import Geometry
 from ..pipeline._utils import natural_sort_key, strip_extension
+from ..settings import Settings
 from ..stylesheets import Colors
 from ..widgets.dock import CheckableMenu, style_popup
 from ..widgets.segmented_control import SegmentedControl
@@ -369,6 +371,14 @@ class AddToSessionsDialog(LinkTomogramsDialog):
             "offset": offset or 0.0,
             "replace": self.replace.isChecked(),
         }
+
+    def accept(self) -> None:
+        Settings.ui.last_add_folder = self._folder()
+        QDialog.accept(self)
+        return None
+
+    def _initial_folder(self) -> str | None:
+        return Settings.ui.last_add_folder or None
 
     def files_button(self, row: int) -> _FilesButton:
         """Return the Files button of a table row."""
