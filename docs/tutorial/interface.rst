@@ -135,9 +135,15 @@ Shows the current interaction mode (e.g., Viewing, Selection, Drawing). The curs
 
 **Object Picking** — Press ``E`` to activate object picking mode. Click directly on objects to select them. Selected objects are highlighted in the Object Browser.
 
-**Mesh Delete** — Press ``q`` to activate mesh face selection mode. Click on triangular faces to select them, then press ``Delete`` to remove.
+**Sculpt** — Press ``G`` to edit triangle meshes in the viewport. Strokes apply to the mesh under the cursor. Choose a tool with ``1`` to ``5``:
 
-**Mesh Add** — Press ``Q`` to activate mesh addition mode. Click on three points to create a new triangular face.
+- **Erase**: brush over triangles to select them, then press ``Enter`` or ``Delete`` to remove them.
+- **Grab**: drag to move the surface under the brush.
+- **Smooth**: brush to smooth the surface.
+- **Patch**: brush across the rim of a hole to fill it.
+- **Connect**: click two vertices, then each further click adds a triangle. Use it to join two open boundaries into one, then fill it with Patch.
+
+``[`` and ``]`` change the brush size. A right click without dragging clears Connect's picks or the selection, and ``Esc`` leaves the mode.
 
 Interaction Target
 ^^^^^^^^^^^^^^^^^^
