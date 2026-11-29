@@ -79,8 +79,6 @@ class TextSpinnerLabel(QLabel):
 class TaskCard(QFrame):
     """Single-row task card with background-fill progress indicator."""
 
-    cancel_requested = Signal(str)
-
     _ACCENT = {
         "running": Colors.WARNING,
         "queued": Colors.BORDER_DARK,
@@ -152,21 +150,6 @@ class TaskCard(QFrame):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
         )
         row.addWidget(self.progress_text)
-
-        self.cancel_btn = QPushButton()
-        self.cancel_btn.setIcon(icon("ph.x", role="muted"))
-        self.cancel_btn.setFixedSize(20, 20)
-        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cancel_btn.clicked.connect(self._cancel_task)
-        self.cancel_btn.setStyleSheet(
-            f"""
-            QPushButton {{
-                border: none; border-radius: 3px; background: transparent;
-            }}
-            QPushButton:hover {{ background: {Colors.alpha("ERROR", 0.15)}; }}
-        """
-        )
-        row.addWidget(self.cancel_btn)
 
         self.main_layout.addWidget(row_widget)
 
@@ -241,8 +224,6 @@ class TaskCard(QFrame):
             self.icon_label.setText("")
             status_icon = icon(icon_name, color=accent)
             self.icon_label.setPixmap(status_icon.pixmap(14, 14))
-
-        self.cancel_btn.setVisible(self.status in ("running", "queued"))
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -323,9 +304,7 @@ class TaskCard(QFrame):
         scrollbar.setValue(scrollbar.maximum())
 
     def mousePressEvent(self, event: QMouseEvent):
-        if event.button() == Qt.MouseButton.LeftButton and not (
-            self.cancel_btn.geometry().contains(event.pos())
-        ):
+        if event.button() == Qt.MouseButton.LeftButton:
             self._toggle_expanded()
         super().mousePressEvent(event)
 
@@ -340,14 +319,6 @@ class TaskCard(QFrame):
             self.setMinimumHeight(32)
         self._output_container.setVisible(self.expanded)
 
-    def _cancel_task(self):
-        self.cancel_requested.emit(self.task_id)
-
-    def mark_cancelled(self):
-        self.task_data["status"] = "failed"
-        self.status = "failed"
-        self._apply_status()
-
     def _update_output(self):
         stdout = "".join(self._stdout_buffer) or self.task_data.get("stdout", "")
         stderr = "".join(self._stderr_buffer) or self.task_data.get("stderr", "")
@@ -358,7 +329,6 @@ class TaskCard(QFrame):
 class TaskMonitorPanel(QFrame):
     """Floating task monitor panel anchored to the status bar."""
 
-    cancel_task_requested = Signal(str)
     clear_finished_requested = Signal()
 
     _MARGIN = 8
@@ -486,7 +456,6 @@ class TaskMonitorPanel(QFrame):
             return
         task_data = {"id": task_id, "name": task_name, "status": "queued"}
         card = TaskCard(task_data)
-        card.cancel_requested.connect(self.cancel_task_requested)
         self.task_cards[task_id] = card
         self._insert_card(card)
         self._update_summary()
@@ -508,7 +477,6 @@ class TaskMonitorPanel(QFrame):
         card = TaskCard(task_data)
         card._stdout_buffer = stdout
         card._stderr_buffer = stderr
-        card.cancel_requested.connect(self.cancel_task_requested)
         self.task_cards[task_id] = card
         self._insert_card(card)
         self._update_summary()
@@ -619,7 +587,6 @@ class StatusIndicator:
         manager.task_completed.connect(self._on_io_task_finished)
         manager.task_failed.connect(self._on_io_task_finished)
 
-        self.task_monitor.cancel_task_requested.connect(self._on_cancel_task_requested)
         self.task_monitor.clear_finished_requested.connect(
             self._on_clear_finished_requested
         )
@@ -683,26 +650,6 @@ class StatusIndicator:
         else:
             self._active_io_task_id = None
             self.hide_progress()
-
-    def _on_cancel_task_requested(self, task_id: str):
-        """Handle task cancellation request from dialog."""
-        manager = BackgroundTaskManager.instance()
-        task_info = manager.task_info.get(task_id, {})
-        task_name = task_info.get("name", "Unknown")
-
-        cancelled = manager.cancel_task(task_id)
-        card = self.task_monitor.get_card(task_id)
-
-        if cancelled and card is not None:
-            card.mark_cancelled()
-        elif not cancelled:
-            from .message_box import MosaicMessageBox
-
-            MosaicMessageBox.warning(
-                self.task_monitor,
-                "Cannot Cancel",
-                f"Task '{task_name}' cannot be cancelled.",
-            )
 
     def _on_clear_finished_requested(self):
         """Handle clear finished tasks request from dialog."""

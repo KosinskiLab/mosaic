@@ -801,30 +801,6 @@ class BackgroundTaskManager(QObject):
             "stderr": "".join(self._task_stderr.get(task_id, [])),
         }
 
-    def cancel_task(self, task_id: str) -> bool:
-        """
-        Cancel a task if possible.
-
-        Parameters
-        ----------
-        task_id : str
-            The task identifier.
-
-        Returns
-        -------
-        bool
-            True if the task was cancelled, False if it's already running.
-        """
-        future = self.futures.get(task_id) or self.io_futures.get(task_id)
-        if future is None:
-            return False
-
-        cancelled = future.cancel()
-        if cancelled and task_id in self.task_info:
-            self.task_info[task_id]["status"] = "cancelled"
-
-        return cancelled
-
     def clear_finished_tasks(self) -> list:
         """
         Remove finished tasks from tracking.
