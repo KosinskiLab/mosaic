@@ -209,3 +209,14 @@ def test_crossings_are_the_same_in_small_batches():
     whole = _crossing_vertices(vs, fs)
     assert whole.any()
     np.testing.assert_array_equal(_crossing_vertices(vs, fs, batch=7), whole)
+
+
+def test_a_tilted_flat_surface_does_not_cross_itself():
+    from scipy.spatial import Delaunay
+
+    rng = np.random.default_rng(1)
+    flat = rng.random((200, 2)) * 10
+    tilt, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    vs = np.c_[flat, np.zeros(len(flat))] @ tilt.T
+    fs = Delaunay(flat).simplices.astype(np.int64)
+    assert "self" not in {d.kind for d in check_mesh(vs, fs)}

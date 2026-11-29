@@ -250,6 +250,16 @@ def _crossing_vertices(
             axis=1
         )
         crossing = (t > 1e-6) & (t < 1 - 1e-6) & ~shares_end
+        ray, hit = ray[crossing], hit[crossing]
+        a, b, c = (vertices[hit[:, i]] for i in range(3))
+        normal = np.cross(b - a, c - a)
+        normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+        start, end = vertices[part[ray, 0]], vertices[part[ray, 1]]
+        # Ends this close to the plane only graze it; float noise can flip their sign.
+        near = 1e-6 * np.linalg.norm(end - start, axis=1)
+        d0 = np.einsum("ij,ij->i", start - a, normal)
+        d1 = np.einsum("ij,ij->i", end - a, normal)
+        crossing = (d0 * d1 < 0) & (np.minimum(abs(d0), abs(d1)) > near)
         marked += [hit[crossing].ravel(), part[ray[crossing]].ravel()]
     return _mask(n, np.concatenate(marked))
 
