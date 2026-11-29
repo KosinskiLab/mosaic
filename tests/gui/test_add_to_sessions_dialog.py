@@ -215,3 +215,15 @@ def test_accept_keeps_the_tomogram_folder(dialog, dataset, tmp_path):
     dialog.accept()
     assert Settings.ui.last_tomogram_folder == str(tmp_path)
     assert Settings.ui.last_add_folder == str(other)
+
+
+def test_invalid_key_disables_add_until_it_is_valid(dialog):
+    add = dialog.footer.accept_button
+    dialog.set_key("TS(")
+    assert not add.isEnabled()
+    dialog.import_mode._select(1)
+    dialog.import_mode._select(0)
+    dialog.overrides["Offset"].setText("2")
+    assert not add.isEnabled()
+    dialog.set_key("TS3")
+    assert add.isEnabled()

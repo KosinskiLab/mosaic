@@ -1,5 +1,8 @@
 """
-Import files into session files that are not open in the application.
+Pick files to import into each of several sessions and import them.
+
+The dialog matches files to sessions by a key, and the helpers import a plan
+into session files on disk without opening them in the application.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
@@ -47,6 +50,8 @@ _SELECT_ALL, _DESELECT_ALL = "select all", "deselect all"
 
 
 class _AddResult(NamedTuple):
+    """Written path and objects added per session, and the sessions that failed."""
+
     paths: dict[str, str]
     added: dict[str, int]
     errors: dict[str, str]
@@ -351,13 +356,13 @@ class AddToSessionsDialog(LinkTomogramsDialog):
 
     def __init__(self, session_paths: list[str], parent: QWidget | None = None):
         self._candidates, self._chosen, self._added = {}, {}, {}
+        self._key_valid = True
         super().__init__(session_paths, parent)
         self.setWindowTitle("Add to Sessions")
         self.resize(760, 640)
         self.table.setHorizontalHeaderLabels(["Session", "Status", "Files"])
         self.footer.accept_button.setText("Add")
         self.folder_picker.path_input.setPlaceholderText("Folder with files")
-        self._add_options()
 
     def plan(self) -> dict[str, list[str]]:
         """Return the ticked files per session, leaving out sessions without."""
@@ -383,6 +388,10 @@ class AddToSessionsDialog(LinkTomogramsDialog):
     def files_button(self, row: int) -> _FilesButton:
         """Return the Files button of a table row."""
         return self.table.cellWidget(row, 2)
+
+    def _setup_ui(self) -> None:
+        super()._setup_ui()
+        return self._add_options()
 
     def _add_options(self) -> None:
         grid = QGridLayout()
@@ -417,7 +426,7 @@ class AddToSessionsDialog(LinkTomogramsDialog):
             )
             edit.setFixedWidth(72)
             edit.setStyleSheet("padding: 0px 8px;")
-            edit.textChanged.connect(self._check_manual)
+            edit.textChanged.connect(self._check_accept)
             fields.addWidget(_field_label(name))
             fields.addWidget(edit)
             fields.addSpacing(16)
@@ -450,12 +459,12 @@ class AddToSessionsDialog(LinkTomogramsDialog):
 
     def _on_mode(self, text: str) -> None:
         self.manual.setVisible(text == "Manual")
-        return self._check_manual()
+        return self._check_accept()
 
-    def _check_manual(self) -> None:
+    def _check_accept(self) -> None:
         manual = self.import_mode.currentText() == "Manual"
         valid = not manual or None not in self._manual_values()
-        self.footer.accept_button.setEnabled(valid)
+        self.footer.accept_button.setEnabled(valid and self._key_valid)
         return None
 
     def _rescan(self) -> None:
@@ -494,8 +503,12 @@ class AddToSessionsDialog(LinkTomogramsDialog):
                 case_sensitive=self.case_sensitive.isChecked(),
             )
         except re.error as e:
-            return self._set_caption(f"Invalid pattern: {e}", Colors.ERROR)
+            self._key_valid = False
+            self._set_caption(f"Invalid pattern: {e}", Colors.ERROR)
+            return self._check_accept()
 
+        self._key_valid = True
+        self._check_accept()
         self._candidates = {
             m.session: list(m.candidates)
             + [p for p in self._added.get(m.session, []) if p not in m.candidates]
