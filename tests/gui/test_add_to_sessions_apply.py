@@ -73,7 +73,7 @@ def test_only_current_session_submits_no_task():
     submit.assert_not_called()
 
 
-def _live(files, replace=False, stale=()):
+def _live(files, replace=False, stale=(), fail_on=None):
     geoms = [SimpleNamespace(_meta={"source": s}) for s in stale]
     cdata = SimpleNamespace(
         open_file=Mock(),
@@ -84,12 +84,27 @@ def _live(files, replace=False, stale=()):
     )
     cdata.data.container.data = geoms
     cdata.models.container.data = []
+
+    def open_file(path, **kwargs):
+        if path == fail_on:
+            raise ValueError("bad")
+        cdata.data.container.data.append(SimpleNamespace(_meta={"source": path}))
+
+    cdata.open_file.side_effect = open_file
+
+    def remove(gs):
+        cdata.data.container.data[:] = [
+            g for g in cdata.data.container.data if not any(g is x for x in gs)
+        ]
+
+    cdata.data.remove.side_effect = remove
     fake = SimpleNamespace(
         _current_session_path="a.mosaic",
         _session_list_widget=MagicMock(),
         cdata=cdata,
     )
-    fake._save_current_session = lambda: App._save_current_session(fake)
+    fake._save_current_session = Mock()
+    fake.status_indicator = MagicMock()
     options = {"sampling_rate": 8.0, "offset": 1.0, "replace": replace}
     App._import_into_current(fake, files, options)
     return fake
@@ -101,8 +116,7 @@ def test_import_into_current_opens_each_file_and_saves_once():
     assert [c.args[0] for c in calls] == ["x.star", "y.star"]
     assert all(c.kwargs["scale"] == 8.0 for c in calls)
     assert all(c.kwargs["sampling_rate"] == 8.0 for c in calls)
-    fake.cdata.to_file.assert_called_once_with("a.mosaic")
-    fake._session_list_widget.mark_saved.assert_called_once_with("a.mosaic")
+    fake._save_current_session.assert_called_once_with()
 
 
 def test_replace_removes_geometries_from_those_sources(tmp_path):
@@ -112,3 +126,36 @@ def test_replace_removes_geometries_from_those_sources(tmp_path):
     removed = fake.cdata.data.remove.call_args.args[0]
     assert len(removed) == 1
     assert removed[0]._meta["source"] == os.path.realpath(src)
+
+
+def test_failed_live_import_restores_the_session():
+    fake = _live(["x.star", "y.star"], stale=["old"], fail_on="y.star")
+    sources = [g._meta["source"] for g in fake.cdata.data.container.data]
+    assert sources == ["old"]
+    fake._save_current_session.assert_not_called()
+    assert fake.status_indicator.show_task.call_args.kwargs["warning"] is True
+
+
+def test_failed_live_import_keeps_replaced_objects(tmp_path):
+    src = tmp_path / "x.star"
+    src.write_text("")
+    real = os.path.realpath(src)
+    fake = _live([str(src), "y.star"], replace=True, stale=[real], fail_on="y.star")
+    sources = [g._meta["source"] for g in fake.cdata.data.container.data]
+    assert sources == [real]
+
+
+def test_failed_live_import_still_submits_the_rest():
+    fake, submit = _open("a.mosaic", {"a.mosaic": ["x.star"], "b.mosaic": ["y.star"]})
+    submit.assert_called_once()
+
+
+def test_session_list_locked_while_the_task_runs():
+    fake, submit = _open("a.mosaic", {"b.mosaic": ["y.star"]})
+    widget = fake._session_list_widget
+    widget.setEnabled.assert_called_once_with(False)
+    callback = submit.call_args.args[2]
+    fake._apply_add_result = lambda w, r: App._apply_add_result(fake, w, r)
+    fake.status_indicator = MagicMock()
+    callback(_AddResult({}, {}, {"b.mosaic": "boom"}))
+    widget.setEnabled.assert_called_with(True)

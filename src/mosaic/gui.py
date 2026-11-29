@@ -1364,45 +1364,66 @@ class App(QMainWindow):
             self._import_into_current(plan.pop(current), options)
 
         if plan:
-            submit_io_task(
-                "Add to sessions",
-                _add_to_sessions,
-                lambda result: self._apply_add_result(widget, result),
-                plan,
-                **options,
-            )
+            widget.setEnabled(False)
+            try:
+                submit_io_task(
+                    "Add to sessions",
+                    _add_to_sessions,
+                    lambda result: self._apply_add_result(widget, result),
+                    plan,
+                    **options,
+                )
+            except Exception:
+                widget.setEnabled(True)
+                raise
         return None
 
     def _import_into_current(self, files: list[str], options: dict):
-        """Import *files* into the open session and save it."""
+        """Import *files* into the open session and save it, or leave it as is."""
         cdata = self.cdata
+        interactors = (cdata.data, cdata.models)
         scale = options["sampling_rate"]
+        before = [len(i.container.data) for i in interactors]
+        sources = {os.path.realpath(f) for f in files}
+        stale = [
+            [g for g in i.container.data if g._meta.get("source") in sources]
+            for i in interactors
+        ]
 
-        if options["replace"]:
-            sources = {os.path.realpath(f) for f in files}
-            for interactor in (cdata.data, cdata.models):
-                stale = [
-                    g
-                    for g in interactor.container.data
-                    if g._meta.get("source") in sources
-                ]
-                interactor.remove(stale)
-
-        for filepath in files:
-            cdata.open_file(
-                filepath,
-                offset=options["offset"],
-                scale=scale,
-                sampling_rate=scale,
+        try:
+            for filepath in files:
+                cdata.open_file(
+                    filepath,
+                    offset=options["offset"],
+                    scale=scale,
+                    sampling_rate=scale,
+                )
+        except Exception as exc:
+            for interactor, n in zip(interactors, before):
+                interactor.remove(list(interactor.container.data[n:]))
+            self.status_indicator.show_task(
+                "Adding to the open session failed", warning=True
             )
+            print(f"Add to sessions: {self._current_session_path}: {exc}")
+            return None
 
-        cdata.data.data_changed.emit()
-        cdata.models.data_changed.emit()
-        cdata.viewport.render()
-        self._save_current_session()
+        try:
+            if options["replace"]:
+                for interactor, old in zip(interactors, stale):
+                    interactor.remove(old)
+            for interactor in interactors:
+                interactor.data_changed.emit()
+            cdata.viewport.render()
+            self._save_current_session()
+        except Exception as exc:
+            self.status_indicator.show_task(
+                "Saving the open session failed", warning=True
+            )
+            print(f"Add to sessions: {self._current_session_path}: {exc}")
         return None
 
     def _apply_add_result(self, widget: "SessionListWidget", result: "_AddResult"):
+        widget.setEnabled(True)
         widget.replace_paths(result.paths)
         added = sum(result.added.values())
         message = f"Added {added} files to {len(result.paths)} sessions"
