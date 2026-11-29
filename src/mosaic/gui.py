@@ -1346,7 +1346,14 @@ class App(QMainWindow):
         return None
 
     def _open_add_to_sessions(self):
-        from .dialogs.add_to_sessions import AddToSessionsDialog, _add_to_sessions
+        """Ask for the files to add to each listed session and import them."""
+        from .dialogs.add_to_sessions import (
+            AddToSessionsDialog,
+            _add_to_sessions,
+            _AddResult,
+            _colliding_targets,
+        )
+        from .formats.session import session_save_path
         from .parallel import submit_io_task
 
         widget = self._session_list_widget
@@ -1359,36 +1366,48 @@ class App(QMainWindow):
             return None
 
         options = dialog.options()
+        errors = _colliding_targets(list(plan))
+        pending = {s: f for s, f in plan.items() if s not in errors}
+        done = []
         current = self._current_session_path
-        if current in plan:
-            self._import_into_current(plan.pop(current), options)
+        if current in pending:
+            error = self._import_into_current(pending.pop(current), options)
+            if error is None:
+                done.append(current)
+            else:
+                errors[current] = error
 
-        if plan:
-            from .formats.session import session_save_path
+        def finish(result: "_AddResult"):
+            return self._apply_add_result(
+                widget, plan, result, done=done, errors=errors
+            )
 
-            widget.setEnabled(False)
-            self._add_to_sessions_locked = {
-                os.path.realpath(p)
-                for path in plan
-                for p in (path, session_save_path(path))
-            }
-            try:
-                submit_io_task(
-                    "Add to sessions",
-                    _add_to_sessions,
-                    lambda result: self._apply_add_result(widget, result),
-                    plan,
-                    **options,
-                )
-            except Exception as exc:
-                self._add_to_sessions_locked = set()
-                widget.setEnabled(True)
-                self.status_indicator.show_task("Add to sessions failed", warning=True)
-                print(f"Add to sessions: {exc}")
+        if not pending:
+            return finish(_AddResult({}, {}, {}))
+
+        widget.setEnabled(False)
+        self._add_to_sessions_locked = {
+            os.path.realpath(p)
+            for path in pending
+            for p in (path, session_save_path(path))
+        }
+        try:
+            submit_io_task(
+                "Add to sessions", _add_to_sessions, finish, pending, **options
+            )
+        except Exception as exc:
+            return finish(_AddResult({}, {}, {s: str(exc) for s in pending}))
         return None
 
     def _import_into_current(self, files: list[str], options: dict):
-        """Import *files* into the open session and save it, or leave it as is."""
+        """Import *files* into the open session and save it, returning an error or None."""
+        from .formats.session import session_save_path
+
+        path = self._current_session_path
+        target = session_save_path(path)
+        if target != path and os.path.exists(target):
+            return f"{target} already exists"
+
         cdata = self.cdata
         interactors = (cdata.data, cdata.models)
         scale = options["sampling_rate"]
@@ -1410,11 +1429,7 @@ class App(QMainWindow):
         except Exception as exc:
             for interactor, n in zip(interactors, before):
                 interactor.remove(list(interactor.container.data[n:]))
-            self.status_indicator.show_task(
-                "Adding to the open session failed", warning=True
-            )
-            print(f"Add to sessions: {self._current_session_path}: {exc}")
-            return None
+            return str(exc)
 
         try:
             if options["replace"]:
@@ -1425,22 +1440,34 @@ class App(QMainWindow):
             cdata.viewport.render()
             self._save_current_session()
         except Exception as exc:
-            self.status_indicator.show_task(
-                "Saving the open session failed", warning=True
-            )
-            print(f"Add to sessions: {self._current_session_path}: {exc}")
+            return f"saving failed: {exc}"
         return None
 
-    def _apply_add_result(self, widget: "SessionListWidget", result: "_AddResult"):
+    def _apply_add_result(
+        self,
+        widget: "SessionListWidget",
+        plan: dict[str, list[str]],
+        result: "_AddResult",
+        done: list[str] = (),
+        errors: dict[str, str] | None = None,
+    ):
+        """Unlock the session list, apply the written paths and report the run."""
+        from .dialogs.add_to_sessions import _add_totals
+
         self._add_to_sessions_locked = set()
         widget.setEnabled(True)
         widget.replace_paths(result.paths)
-        added = sum(result.added.values())
-        message = f"Added {added} files to {len(result.paths)} sessions"
-        if result.errors:
-            message += f", {len(result.errors)} failed"
-        self.status_indicator.show_task(message, warning=bool(result.errors))
-        for path, error in result.errors.items():
+
+        errors = {**(errors or {}), **result.errors}
+        files, sessions = _add_totals(plan, [*done, *result.paths])
+        message = (
+            f"Added {files} file{'' if files == 1 else 's'} "
+            f"to {sessions} session{'' if sessions == 1 else 's'}"
+        )
+        if errors:
+            message += f", {len(errors)} failed"
+        self.status_indicator.show_task(message, warning=bool(errors))
+        for path, error in errors.items():
             print(f"Add to sessions: {path}: {error}")
         return None
 

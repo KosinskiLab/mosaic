@@ -128,7 +128,7 @@ def test_legacy_session_is_written_as_mosaic(tmp_path, holding_a, files):
     assert expected != legacy
     assert result.paths == {legacy: expected}
     assert result.added == {expected: 2}
-    assert os.path.exists(expected)
+    assert _sources(expected) == [os.path.realpath(f) for f in [files[0], *files]]
 
 
 def test_failing_file_leaves_session_unchanged_and_others_proceed(
@@ -145,3 +145,30 @@ def test_failing_file_leaves_session_unchanged_and_others_proceed(
         assert fh.read() == before
     assert result.paths == {holding_a: holding_a}
     assert result.added == {holding_a: 1}
+    assert _sources(holding_a) == [os.path.realpath(f) for f in files]
+
+
+def test_legacy_session_never_overwrites_an_existing_mosaic(tmp_path, holding_a, files):
+    legacy = str(tmp_path / "holding.pickle")
+    with open(legacy, "wb") as fh:
+        pickle.dump(open_session(holding_a), fh)
+    contents = {}
+    for path in (legacy, holding_a):
+        with open(path, "rb") as fh:
+            contents[path] = fh.read()
+
+    result = _add_to_sessions({legacy: files})
+
+    assert legacy in result.errors
+    assert result.paths == {}
+    for path, before in contents.items():
+        with open(path, "rb") as fh:
+            assert fh.read() == before
+
+
+def test_add_to_session_refuses_a_taken_save_target(tmp_path, holding_a, files):
+    legacy = str(tmp_path / "holding.pickle")
+    with open(legacy, "wb") as fh:
+        pickle.dump(open_session(holding_a), fh)
+    with pytest.raises(FileExistsError):
+        _add_to_session(legacy, files)

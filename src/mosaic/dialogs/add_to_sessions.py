@@ -29,6 +29,7 @@ from qtpy.QtWidgets import (
 
 from .. import parallel
 from ..commands.session import Session
+from ..formats.session import session_save_path
 from ..formats.tomogram_matching import detect_key, match_tomograms, scan_files
 from ..pipeline._utils import natural_sort_key, strip_extension
 from ..stylesheets import Colors
@@ -75,7 +76,16 @@ def _add_to_session(
     -------
     tuple of (str, int)
         Path written and number of objects added.
+
+    Raises
+    ------
+    FileExistsError
+        If the session is saved under another path that already exists.
     """
+    target = session_save_path(session_path)
+    if target != session_path and os.path.exists(target):
+        raise FileExistsError(f"{target} already exists")
+
     session = Session(quiet=True)
     session.load_session(session_path)
 
@@ -136,6 +146,49 @@ def _add_to_sessions(
         result.paths[session_path] = written
         result.added[written] = added
     return result
+
+
+def _colliding_targets(paths: list[str]) -> dict[str, str]:
+    """Return an error for every session whose save target another one shares.
+
+    Parameters
+    ----------
+    paths : list of str
+        Session paths to check.
+
+    Returns
+    -------
+    dict
+        Maps each colliding session path to an error message.
+    """
+    groups = {}
+    for path in paths:
+        target = os.path.realpath(session_save_path(path))
+        groups.setdefault(target, []).append(path)
+    return {
+        path: f"{target} is the save target of {len(group)} sessions"
+        for target, group in groups.items()
+        if len(group) > 1
+        for path in group
+    }
+
+
+def _add_totals(plan: dict[str, list[str]], done: list[str]) -> tuple[int, int]:
+    """Count the planned files and the sessions of the finished sessions.
+
+    Parameters
+    ----------
+    plan : dict
+        Maps session paths to the files planned for them.
+    done : list of str
+        Session paths whose import finished.
+
+    Returns
+    -------
+    tuple of (int, int)
+        Number of files and number of sessions.
+    """
+    return sum(len(plan[s]) for s in done), len(done)
 
 
 class _FileMenu(CheckableMenu):
