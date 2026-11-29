@@ -52,11 +52,19 @@ class ErasePreview:
         Renderer the preview is added to.
     color : sequence of float
         RGB colour of the selected triangles.
+    opacity : float, optional
+        Opacity of the selected triangles.
     """
 
-    def __init__(self, renderer: vtk.vtkRenderer, color: Sequence[float]):
+    def __init__(
+        self,
+        renderer: vtk.vtkRenderer,
+        color: Sequence[float],
+        opacity: float = 0.6,
+    ):
         self._renderer = renderer
         self._color = tuple(color)
+        self._opacity = opacity
         self._actor = None
 
     def show(self, vertices: np.ndarray, faces: np.ndarray) -> None:
@@ -95,7 +103,7 @@ class ErasePreview:
         self._actor.SetPickable(False)
         prop = self._actor.GetProperty()
         prop.SetColor(*self._color)
-        prop.SetOpacity(0.6)
+        prop.SetOpacity(self._opacity)
         prop.SetAmbient(0.5)
         self._renderer.AddActor(self._actor)
         return None

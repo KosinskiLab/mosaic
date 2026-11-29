@@ -160,6 +160,7 @@ class SculptController:
         self._tint_active: bool = False
         self._erase: np.ndarray | None = None
         self._erase_preview: ErasePreview | None = None
+        self._erase_hover: ErasePreview | None = None
         self._erase_centres: np.ndarray | None = None
         self._connect_picks: list[int] = []
         self._connect_preview: ConnectPreview | None = None
@@ -233,6 +234,9 @@ class SculptController:
         self._overlay = SculptOverlay()
         self._overlay.attach(renderer)
         self._erase_preview = ErasePreview(renderer, TOOL_BY_ID["erase"].color)
+        self._erase_hover = ErasePreview(
+            renderer, TOOL_BY_ID["erase"].color, opacity=0.25
+        )
         self._connect_preview = ConnectPreview(
             renderer,
             QColor(Colors.SUCCESS).getRgbF()[:3],
@@ -267,6 +271,7 @@ class SculptController:
         self._clear_connect()
         self._overlay = None
         self._erase_preview = None
+        self._erase_hover = None
         self._connect_preview = None
         self._renderer = None
         self._mesh_actor = None
@@ -360,6 +365,8 @@ class SculptController:
 
         # Erase selects triangles; a brush smaller than one covers no vertex.
         if tool == "erase":
+            if self._erase_hover is not None:
+                self._erase_hover.hide()
             session.begin_stroke()
             target = session.target
             self._erase_centres = target.vs[target.fs].mean(axis=1)
@@ -498,8 +505,29 @@ class SculptController:
 
     def _clear_erase(self) -> None:
         self._erase = None
-        if self._erase_preview is not None:
-            self._erase_preview.hide()
+        for preview in (self._erase_preview, self._erase_hover):
+            if preview is not None:
+                preview.hide()
+        return None
+
+    def _hover_erase(self, hit: MeshHit) -> None:
+        """Show the triangles a click at ``hit`` would select."""
+        if self._erase_hover is None or self.session is None or hit.face < 0:
+            return None
+        target = self.session.target
+        # Only faces around the brushed vertices, never every face per move.
+        rows = [hit.face]
+        active = self._brush_active(hit).indices
+        if active.size:
+            rows = np.union1d(rows, target.connect_index.around(active))
+        rows = np.asarray(rows, dtype=np.int64)
+        selected = faces_under_brush(
+            target.vs[target.fs[rows]].mean(axis=1),
+            hit.world_position,
+            self.brush.radius,
+            int(np.searchsorted(rows, hit.face)),
+        )
+        self._erase_hover.show(target.vs, target.fs[rows[selected]])
         return None
 
     def commit_erase(self) -> None:
@@ -700,9 +728,14 @@ class SculptController:
         self._overlay.set_cursor_radius(pixels)
         if self.session is not None and not self.session.in_stroke:
             tool = self.session.tool
+            if self._erase_hover is not None:
+                self._erase_hover.hide()
             if tool == "connect":
                 self._clear_tint()
                 self._show_connect(hit)
+            elif tool == "erase" and hit is not None:
+                self._clear_tint()
+                self._hover_erase(hit)
             elif hit is None or tool == "view":
                 self._clear_tint()
             elif tool == "patch":

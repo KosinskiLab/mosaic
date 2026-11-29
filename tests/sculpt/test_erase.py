@@ -142,3 +142,27 @@ def test_erasing_every_face_leaves_an_empty_mesh(qapp):
     assert len(geometry.model.triangles) == 0
     assert check_mesh(geometry.model.vertices, geometry.model.triangles) == []
     assert shown_defects(geometry.model) == []
+
+
+def test_hover_shows_the_triangles_a_click_would_select():
+    from vtkmodules.util import numpy_support
+
+    controller, geometry = _sculpt(radius=0.2)
+    controller.bind_renderer(vtk.vtkRenderer())
+    controller.bind_mesh_actor(vtk.vtkActor())
+    controller.set_tool("erase")
+    vs, fs = geometry.model.vertices, geometry.model.triangles
+    for face in (17, 40):
+        point = vs[fs[face]].mean(axis=0) + [0.03, 0.01, 0.0]
+        controller._pick = MagicMock(
+            return_value=MeshHit(
+                world_position=point, normal=np.array([0.0, 0.0, 1.0]), face=face
+            )
+        )
+        controller.handle_event(EventKind.MOUSE_MOVE, 5, 5)
+        polys = controller._erase_hover._actor.GetMapper().GetInput().GetPolys()
+        shown = numpy_support.vtk_to_numpy(polys.GetConnectivityArray()).reshape(-1, 3)
+        selected = faces_under_brush(vs[fs].mean(axis=1), point, 0.2, face)
+        assert {tuple(sorted(r)) for r in shown.tolist()} == {
+            tuple(sorted(r)) for r in fs[selected].tolist()
+        }
