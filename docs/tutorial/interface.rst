@@ -145,6 +145,8 @@ Shows the current interaction mode (e.g., Viewing, Selection, Drawing). The curs
 
 ``[`` and ``]`` change the brush size. A right click without dragging clears Connect's picks or the selection, and ``Esc`` leaves the mode.
 
+**Clip** — Press ``K`` to cut objects open and look inside. The cut applies to the selected objects, or to every visible object when nothing is selected. Drag with the right mouse button to push the cut through the objects, and hold ``Shift`` while dragging to tilt it. Press ``F`` to turn the cut towards the camera, and right click without dragging to remove it. The cut shows only while the mode is active, comes back where you left it when you return, and is not saved with the session.
+
 Interaction Target
 ^^^^^^^^^^^^^^^^^^
 
