@@ -83,6 +83,8 @@ class DefectCard(ViewportHUD):
         self._model = None
         self._index = 0
         self._fixed = False
+        self._job: tuple[str, Geometry] | None = None
+        self._watching = False
         self.setStyleSheet(HUD_STYLE)
 
         self._hold = QTimer(self)
@@ -304,13 +306,19 @@ class DefectCard(ViewportHUD):
     ) -> None:
         from .. import parallel
 
+        if not self._watching:
+            # Connected on first use: creating the manager starts a process pool.
+            parallel.BackgroundTaskManager.instance().task_failed.connect(
+                self._on_task_failed
+            )
+            self._watching = True
         geometry, model = self._geometry, self._model
         submitted = (model.vertices.copy(), model.triangles.copy())
         state = (_points(geometry), *submitted)
         self._set_status("Fixing")
         for button in (self._prev, self._next, self._fix, self._fix_all):
             button.setEnabled(False)
-        parallel.submit_task(
+        task_id = parallel.submit_task(
             f"{label} {geometry._meta.get('name', '')}".rstrip(),
             func,
             lambda result: self._on_fixed(geometry, state, label, result, count),
@@ -318,6 +326,19 @@ class DefectCard(ViewportHUD):
             argument,
             model._defects,
         )
+        self._job = (task_id, geometry)
+        return None
+
+    def _on_task_failed(self, task_id: str, name: str, error: str) -> None:
+        """Put the card back in use when its job died without a result."""
+        if self._job is None or self._job[0] != task_id:
+            return None
+        geometry = self._job[1]
+        self._job = None
+        if self._geometry is not geometry:
+            return None
+        self._show_current()
+        self._set_status("Could not fix", "warning")
         return None
 
     def _on_fixed(
@@ -331,6 +352,8 @@ class DefectCard(ViewportHUD):
         from ..meshing.defects.check import MeshDefect
         from ..sculpt.adapter import push_topology_undo, swap_geometry_topology
 
+        if self._job is not None and self._job[1] is geometry:
+            self._job = None
         if self._geometry is not geometry:
             return None
         # Grab and smooth edit the mesh in place, so compare what was fixed.

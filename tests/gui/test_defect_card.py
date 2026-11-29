@@ -113,19 +113,36 @@ def test_unticking_the_shown_kind_moves_on(qapp, shown_kinds):
     assert card.label == "Hole"
 
 
+class _Manager(QObject):
+    task_failed = Signal(str, str, str)
+
+
+class _Held(list):
+    manager = None
+    last_id = None
+
+
 @pytest.fixture
 def inline_tasks(monkeypatch):
+    import itertools
+
     from mosaic import parallel
     from mosaic.undo import STACK
 
-    held = []
+    held = _Held()
+    ids = itertools.count()
+    manager = _Manager()
+    held.manager = manager
     monkeypatch.setattr(
-        parallel,
-        "submit_task",
-        lambda name, func, callback, *args, **kwargs: held.append(
-            lambda: callback(func(*args, **kwargs))
-        ),
+        parallel.BackgroundTaskManager, "instance", classmethod(lambda cls: manager)
     )
+
+    def submit(name, func, callback, *args, **kwargs):
+        held.append(lambda: callback(func(*args, **kwargs)))
+        held.last_id = f"task-{next(ids)}"
+        return held.last_id
+
+    monkeypatch.setattr(parallel, "submit_task", submit)
     STACK.clear()
     yield held
     STACK.clear()
@@ -186,6 +203,42 @@ def test_could_not_fix_leaves_the_mesh(qapp, shown_kinds, inline_tasks, monkeypa
     _fix(card, inline_tasks)
     assert card.status == "Could not fix"
     assert geometry.model is model
+
+
+def test_failed_job_makes_the_card_usable_again(qapp, shown_kinds, inline_tasks):
+    geometry = _geometry(*_holed())
+    card, _ = _card([geometry])
+    card.open(geometry)
+    card.fix()
+    assert card.status == "Fixing"
+    inline_tasks.manager.task_failed.emit(inline_tasks.last_id, "Fix Hole", "died")
+    assert card.status != "Fixing"
+    assert card._fix.isEnabled()
+
+
+def test_failure_of_another_task_leaves_a_running_fix(qapp, shown_kinds, inline_tasks):
+    geometry = _geometry(*_holed())
+    card, _ = _card([geometry])
+    card.open(geometry)
+    card.fix()
+    inline_tasks.manager.task_failed.emit("other-task", "Other", "died")
+    assert card.status == "Fixing"
+    assert not card._fix.isEnabled()
+
+
+def test_late_result_of_an_old_job_keeps_watching_the_new_one(
+    qapp, shown_kinds, inline_tasks
+):
+    first, second = _geometry(*_holed()), _geometry(*_holed())
+    card, _ = _card([first, second])
+    card.open(first)
+    card.fix()
+    late = inline_tasks.pop()
+    card.open(second)
+    card.fix()
+    late()
+    inline_tasks.manager.task_failed.emit(inline_tasks.last_id, "Fix Hole", "died")
+    assert card.status != "Fixing"
 
 
 def test_glow_fades_and_hides(qapp, shown_kinds, inline_tasks):

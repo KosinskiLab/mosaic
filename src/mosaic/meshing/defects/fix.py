@@ -61,14 +61,14 @@ def fix_defect(
 ) -> FixResult | None:
     """Fix one problem of a mesh, topology before geometry.
 
-    The fix works on the faces near the problem and stitches the result back.
+    This works on the faces near the problem and stitches the result back.
     Crossing triangles are first relaxed towards their neighbours, which
     keeps the faces, then relaxed and remeshed in place. Tiny triangles are
     remeshed in place together with two rings around them. Any other badly
     shaped area, and tiny triangles or a self-intersection these steps cannot
     undo, is removed with one ring of faces around it and the opening is
-    filled; a hole is filled without cutting. While problems are left in the changed area, the
-    fix starts again with one more ring.
+    filled; a hole is filled without cutting. While problems are left
+    in the changed area, the fix starts again with one more ring.
 
     Parameters
     ----------
