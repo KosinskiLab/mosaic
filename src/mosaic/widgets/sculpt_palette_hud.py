@@ -17,7 +17,7 @@ from qtpy.QtCore import (
 )
 from qtpy.QtWidgets import (
     QButtonGroup,
-    QHBoxLayout,
+    QGridLayout,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -57,13 +57,14 @@ class SculptPaletteHUD(ViewportHUD):
         main.setSpacing(4)
 
         button_row = QWidget(self)
-        button_layout = QHBoxLayout(button_row)
+        button_layout = QGridLayout(button_row)
         button_layout.setContentsMargins(0, 0, 0, 0)
         button_layout.setSpacing(4)
 
         self._button_group = QButtonGroup(self)
         self._button_group.setExclusive(True)
-        for tool in TOOLS:
+        columns = 3
+        for index, tool in enumerate(TOOLS):
             btn = QPushButton(tool.label, button_row)
             btn.setCheckable(True)
             btn.setAutoDefault(False)
@@ -71,7 +72,10 @@ class SculptPaletteHUD(ViewportHUD):
             btn.clicked.connect(lambda _checked, t=tool.id: self._on_tool_clicked(t))
             self._button_group.addButton(btn)
             self._tool_buttons[tool.id] = btn
-            button_layout.addWidget(btn)
+            button_layout.addWidget(btn, index // columns, index % columns)
+
+        for column in range(columns):
+            button_layout.setColumnStretch(column, 1)
 
         main.addWidget(button_row)
 

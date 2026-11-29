@@ -1,6 +1,7 @@
 """Tests for the sculpt palette HUD widget."""
 
 import pytest
+from qtpy.QtWidgets import QGridLayout
 
 from mosaic.widgets.sculpt_palette_hud import SculptPaletteHUD
 
@@ -118,3 +119,12 @@ def test_set_radius_range_ignores_invalid(palette):
     before_min = palette._radius_row.min_val
     palette.set_radius_range(10.0, 5.0)
     assert palette._radius_row.min_val == before_min
+
+
+def test_tools_fill_rows_of_three(palette):
+    ids = ("erase", "grab", "smooth", "patch", "connect")
+    grid = palette._tool_buttons["erase"].parentWidget().layout()
+    assert isinstance(grid, QGridLayout)
+    for index, tool in enumerate(ids):
+        item = grid.itemAtPosition(index // 3, index % 3)
+        assert item.widget() is palette._tool_buttons[tool]
