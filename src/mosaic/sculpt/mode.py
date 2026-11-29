@@ -14,6 +14,7 @@ from qtpy.QtCore import Qt
 from qtpy.QtGui import QCursor
 
 from .controller import EventKind
+from .session import TOOL_BY_ID
 from .shortcuts import SculptShortcutFilter
 
 if TYPE_CHECKING:
@@ -217,8 +218,9 @@ class SculptMode:
     def _update_cursor(self, tool: str) -> None:
         """Swap to the View-tool interactor (and cursor) for the given tool."""
         is_view = tool == "view"
+        brush = not is_view and TOOL_BY_ID[tool].brush
         self._vtk_widget.setCursor(
-            Qt.CursorShape.ArrowCursor if is_view else Qt.CursorShape.BlankCursor
+            Qt.CursorShape.BlankCursor if brush else Qt.CursorShape.ArrowCursor
         )
         interactor = self._vtk_widget.GetRenderWindow().GetInteractor()
         if interactor is not None:
@@ -226,7 +228,7 @@ class SculptMode:
             if target is not None and interactor.GetInteractorStyle() is not target:
                 interactor.SetInteractorStyle(target)
         if hasattr(self.controller, "set_brush_overlay_visible"):
-            self.controller.set_brush_overlay_visible(not is_view)
+            self.controller.set_brush_overlay_visible(brush)
 
     def _setup_geometry_watcher(self) -> None:
         """Drop the controller's geometry binding if its mesh is removed."""

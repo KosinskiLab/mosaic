@@ -128,3 +128,12 @@ def test_tools_fill_rows_of_three(palette):
     for index, tool in enumerate(ids):
         item = grid.itemAtPosition(index // 3, index % 3)
         assert item.widget() is palette._tool_buttons[tool]
+
+
+def test_radius_is_hidden_only_for_connect(palette):
+    palette.set_tool("connect")
+    assert palette._radius_row.isHidden()
+    palette.set_tool("erase")
+    assert not palette._radius_row.isHidden()
+    palette.set_tool("view")
+    assert not palette._radius_row.isHidden()

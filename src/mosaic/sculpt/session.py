@@ -60,6 +60,7 @@ class ToolSpec(NamedTuple):
     hotkey: str
     label: str
     color: tuple[float, float, float]
+    brush: bool = True
 
 
 TOOLS: tuple[ToolSpec, ...] = (
@@ -67,7 +68,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("grab", "2", "2  Grab", (0.98, 0.75, 0.18)),
     ToolSpec("smooth", "3", "3  Smooth", (0.18, 0.62, 0.78)),
     ToolSpec("patch", "4", "4  Patch", (0.72, 0.32, 0.78)),
-    ToolSpec("connect", "5", "5  Connect", (0.32, 0.70, 0.40)),
+    ToolSpec("connect", "5", "5  Connect", (0.32, 0.70, 0.40), brush=False),
 )
 
 # Plain viewing has no button or hotkey; pressing the active tool again returns to it.

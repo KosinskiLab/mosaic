@@ -319,6 +319,8 @@ class SculptController:
         tool = TOOL_BY_HOTKEY.get(key)
         if tool is not None:
             self.set_tool(tool)
+        elif not TOOL_BY_ID[self.session.tool].brush:
+            return None
         elif key == "]":
             self.set_radius(self.brush.radius * 1.1)
         elif key == "[":

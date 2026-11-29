@@ -127,3 +127,20 @@ def test_sculpt_mode_set_tool_forwards_to_controller_without_session():
     mode.set_tool("grab")
     hud.set_tool.assert_called_with("grab")
     controller.set_tool.assert_called_with("grab")
+
+
+def test_connect_hides_the_brush_ring_until_a_brush_tool():
+    from mosaic.sculpt.controller import SculptController
+
+    mode = SculptMode.__new__(SculptMode)
+    mode._vtk_widget = MagicMock()
+    mode._vtk_widget.GetRenderWindow().GetInteractor.return_value = None
+    mode.style = mode.camera_style = None
+    mode._hud = None
+    mode.controller = SculptController()
+    mode.controller.bind_renderer(vtk.vtkRenderer())
+    ring = mode.controller._overlay.cursor_ring
+    mode.set_tool("connect")
+    assert not ring.GetVisibility()
+    mode.set_tool("erase")
+    assert ring.GetVisibility()

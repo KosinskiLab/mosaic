@@ -23,7 +23,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ..sculpt.session import TOOLS
+from ..sculpt.session import TOOL_BY_ID, TOOLS
 from .sliders import SliderRow
 from .viewport_hud import HUD_STYLE, ViewportHUD
 
@@ -125,6 +125,8 @@ class SculptPaletteHUD(ViewportHUD):
 
     def set_tool(self, tool: str):
         """Programmatically select a tool button without emitting ``toolChanged``."""
+        spec = TOOL_BY_ID.get(tool)
+        self._radius_row.setVisible(spec is None or spec.brush)
         btn = self._tool_buttons.get(tool)
         self._suppress_tool_signal = True
         try:

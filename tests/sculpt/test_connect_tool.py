@@ -355,3 +355,15 @@ def test_refused_click_reports_why():
     _click(controller, 6)
     assert np.array_equal(_faces(controller), faces)
     assert status.call_count == 1
+
+
+def test_brackets_leave_the_radius_alone_in_connect():
+    controller, _, _, _ = _connect()
+    radius = controller.brush.radius
+    controller.handle_hotkey("[")
+    assert controller.brush.radius == radius
+    controller.handle_hotkey("]")
+    assert controller.brush.radius == radius
+    controller.set_tool("erase")
+    controller.handle_hotkey("[")
+    assert controller.brush.radius < radius
