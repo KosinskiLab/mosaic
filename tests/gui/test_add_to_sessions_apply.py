@@ -159,3 +159,62 @@ def test_session_list_locked_while_the_task_runs():
     fake.status_indicator = MagicMock()
     callback(_AddResult({}, {}, {"b.mosaic": "boom"}))
     widget.setEnabled.assert_called_with(True)
+
+
+def _guarded(plan, tmp_path):
+    paths = {str(tmp_path / n): ["x.star"] for n in plan}
+    fake, submit = _open("elsewhere.mosaic", paths)
+    fake.close_session = Mock()
+    fake.cdata = MagicMock()
+    fake.status_indicator = MagicMock()
+
+    return fake, submit
+
+
+def _try_load(fake, path):
+    fake._session_list_widget = MagicMock(session_files=[])
+    fake._add_file_to_recent = Mock()
+    fake.set_camera_view = Mock()
+    App._load_session(fake, path)
+    return fake.cdata.load_session.called
+
+
+def test_planned_sessions_are_not_loaded_while_the_job_runs(tmp_path):
+    fake, _ = _guarded(["a.pickle", "b.mosaic"], tmp_path)
+    assert not _try_load(fake, str(tmp_path / "a.pickle"))
+    assert fake.status_indicator.show_task.call_args.kwargs["warning"] is True
+    assert not _try_load(fake, str(tmp_path / "a.mosaic"))
+    assert not _try_load(fake, str(tmp_path / "b.mosaic"))
+
+
+def test_unrelated_sessions_still_load(tmp_path):
+    fake, _ = _guarded(["a.mosaic"], tmp_path)
+    assert _try_load(fake, str(tmp_path / "other.mosaic"))
+
+
+def test_planned_session_loads_again_after_the_result(tmp_path):
+    fake, _ = _guarded(["a.mosaic"], tmp_path)
+    fake._apply_add_result = lambda w, r: App._apply_add_result(fake, w, r)
+    App._apply_add_result(fake, MagicMock(), _AddResult({}, {}, {}))
+    assert _try_load(fake, str(tmp_path / "a.mosaic"))
+
+
+def test_raising_submit_does_not_escape_and_unlocks():
+    dialog = MagicMock()
+    dialog.exec.return_value = True
+    dialog.plan.return_value = {"b.mosaic": ["y.star"]}
+    dialog.options.return_value = {}
+    fake = SimpleNamespace(
+        _current_session_path=None,
+        _session_list_widget=MagicMock(),
+        status_indicator=MagicMock(),
+    )
+    with (
+        patch("mosaic.dialogs.add_to_sessions.AddToSessionsDialog") as cls,
+        patch("mosaic.parallel.submit_io_task", side_effect=RuntimeError("no")),
+    ):
+        cls.return_value = dialog
+        assert App._open_add_to_sessions(fake) is None
+    fake._session_list_widget.setEnabled.assert_called_with(True)
+    assert not fake._add_to_sessions_locked
+    assert fake.status_indicator.show_task.call_args.kwargs["warning"] is True

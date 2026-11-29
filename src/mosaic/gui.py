@@ -1364,7 +1364,14 @@ class App(QMainWindow):
             self._import_into_current(plan.pop(current), options)
 
         if plan:
+            from .formats.session import session_save_path
+
             widget.setEnabled(False)
+            self._add_to_sessions_locked = {
+                os.path.realpath(p)
+                for path in plan
+                for p in (path, session_save_path(path))
+            }
             try:
                 submit_io_task(
                     "Add to sessions",
@@ -1373,9 +1380,11 @@ class App(QMainWindow):
                     plan,
                     **options,
                 )
-            except Exception:
+            except Exception as exc:
+                self._add_to_sessions_locked = set()
                 widget.setEnabled(True)
-                raise
+                self.status_indicator.show_task("Add to sessions failed", warning=True)
+                print(f"Add to sessions: {exc}")
         return None
 
     def _import_into_current(self, files: list[str], options: dict):
@@ -1423,6 +1432,7 @@ class App(QMainWindow):
         return None
 
     def _apply_add_result(self, widget: "SessionListWidget", result: "_AddResult"):
+        self._add_to_sessions_locked = set()
         widget.setEnabled(True)
         widget.replace_paths(result.paths)
         added = sum(result.added.values())
@@ -1601,6 +1611,12 @@ class App(QMainWindow):
         self._toggle_appearance_panel()
 
     def _load_session(self, file_path: str):
+        if os.path.realpath(file_path) in getattr(self, "_add_to_sessions_locked", ()):
+            self.status_indicator.show_task(
+                "Session is being added to, try again when it finishes", warning=True
+            )
+            return None
+
         self.close_session(render=False)
 
         try:
