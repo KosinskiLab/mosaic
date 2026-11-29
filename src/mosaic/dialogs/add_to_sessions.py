@@ -7,12 +7,39 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 import os
+import re
+from collections.abc import Callable
 from typing import NamedTuple
+
+from qtpy.QtCore import QPoint, Qt
+from qtpy.QtGui import QColor, QMouseEvent, QPaintEvent
+from qtpy.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QPushButton,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
+    QTableWidgetItem,
+    QWidget,
+)
 
 from .. import parallel
 from ..commands.session import Session
+from ..formats.tomogram_matching import detect_key, match_tomograms, scan_files
+from ..pipeline._utils import natural_sort_key, strip_extension
+from ..stylesheets import Colors
+from ..widgets.dock import CheckableMenu, style_popup
+from ..widgets.segmented_control import SegmentedControl
+from .link_tomograms import LinkTomogramsDialog, _field_label
 
-__all__ = []
+__all__ = ["AddToSessionsDialog"]
+
+_SELECT_ALL, _DESELECT_ALL = "select all", "deselect all"
 
 
 class _AddResult(NamedTuple):
@@ -109,3 +136,303 @@ def _add_to_sessions(
         result.paths[session_path] = written
         result.added[written] = added
     return result
+
+
+class _FileMenu(CheckableMenu):
+    """Checkable menu that also stays open for Select all and Deselect all."""
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        action = self.actionAt(event.position().toPoint())
+        if action is not None and action.data() in (_SELECT_ALL, _DESELECT_ALL):
+            action.trigger()
+            return None
+        return super().mouseReleaseEvent(event)
+
+
+class _FilesButton(QPushButton):
+    """Button drawn as a combo box whose menu ticks files on and off.
+
+    Parameters
+    ----------
+    on_change : callable
+        Called with the button and either None after a tick or the files
+        chosen through Choose files.
+    """
+
+    def __init__(self, on_change: Callable):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clicked.connect(self.showPopup)
+        # A QComboBox subclass opens Qt's native empty popup on macOS instead.
+        self._look = QComboBox(self)
+        self._look.hide()
+        self._on_change = on_change
+        self._candidates, self._chosen = [], []
+        self._summary = ""
+        self._menu = None
+
+    def set_files(self, candidates: list[str], chosen: list[str]) -> None:
+        """Set the files on offer and which of them are ticked."""
+        self._candidates = list(candidates)
+        self._chosen = [p for p in candidates if p in chosen]
+        self._show()
+        return None
+
+    def chosen(self) -> list[str]:
+        """Return the ticked files."""
+        return list(self._chosen)
+
+    def menu(self) -> CheckableMenu:
+        """Build the menu of files without showing it."""
+        menu = style_popup(_FileMenu())
+        files = []
+        for path in self._candidates:
+            action = menu.addAction(os.path.basename(path))
+            action.setCheckable(True)
+            action.setChecked(path in self._chosen)
+            action.setToolTip(path)
+            action.toggled.connect(lambda on, p=path: self._tick(p, on))
+            files.append(action)
+        if files:
+            menu.addSeparator()
+            for label, role, on in (
+                ("Select all", _SELECT_ALL, True),
+                ("Deselect all", _DESELECT_ALL, False),
+            ):
+                action = menu.addAction(label)
+                action.setData(role)
+                action.triggered.connect(
+                    lambda _, on=on: [a.setChecked(on) for a in files]
+                )
+        menu.addAction("Choose files…").triggered.connect(self._choose)
+        menu.setMinimumWidth(self.width())
+        self._menu = menu
+        return menu
+
+    def showPopup(self) -> None:
+        """Show the menu below the button."""
+        self.menu().exec(self.mapToGlobal(QPoint(0, self.height())))
+        return None
+
+    def _tick(self, path: str, on: bool) -> None:
+        if on and path not in self._chosen:
+            self._chosen = [
+                p for p in self._candidates if p in self._chosen or p == path
+            ]
+        elif not on and path in self._chosen:
+            self._chosen.remove(path)
+        self._show()
+        self._on_change(self, None)
+        return None
+
+    def _choose(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Choose Files")
+        if paths:
+            self._on_change(self, paths)
+        return None
+
+    def _show(self) -> None:
+        names = ", ".join(os.path.basename(p) for p in self._chosen)
+        self._summary = names or "None"
+        self.setToolTip("\n".join(self._chosen))
+        self.update()
+        return None
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        self._look.resize(self.size())
+        option = QStyleOptionComboBox()
+        self._look.initStyleOption(option)
+        option.rect = self.rect()
+        if self.underMouse():
+            option.state |= QStyle.StateFlag.State_MouseOver
+        if self.isDown():
+            option.state |= QStyle.StateFlag.State_Sunken
+        option.currentText = self.fontMetrics().elidedText(
+            self._summary, Qt.TextElideMode.ElideRight, self.width() - 40
+        )
+        painter = QStylePainter(self)
+        style = self._look.style()
+        style.drawComplexControl(
+            QStyle.ComplexControl.CC_ComboBox, option, painter, self._look
+        )
+        style.drawControl(
+            QStyle.ControlElement.CE_ComboBoxLabel, option, painter, self._look
+        )
+        return None
+
+
+class AddToSessionsDialog(LinkTomogramsDialog):
+    """Choose the files to import into each of several session files.
+
+    Parameters
+    ----------
+    session_paths : list of str
+        Session files to import into.
+    parent : QWidget, optional
+        Parent widget.
+    """
+
+    def __init__(self, session_paths: list[str], parent: QWidget | None = None):
+        self._candidates, self._chosen = {}, {}
+        super().__init__(session_paths, parent)
+        self.setWindowTitle("Add to Sessions")
+        self.resize(760, 640)
+        self.table.setHorizontalHeaderLabels(["Session", "Status", "Files"])
+        self.footer.accept_button.setText("Add")
+        self.folder_picker.path_input.setPlaceholderText("Folder with files")
+        self._add_options()
+
+    def plan(self) -> dict[str, list[str]]:
+        """Return the ticked files per session, leaving out sessions without."""
+        return {s: list(f) for s, f in self._chosen.items() if f}
+
+    def options(self) -> dict:
+        """Return the sampling rate, offset and replace flag chosen for the import."""
+        manual = self.import_mode.currentText() == "Manual"
+        return {
+            "sampling_rate": (
+                float(self.overrides["Sampling rate"].text()) if manual else None
+            ),
+            "offset": float(self.overrides["Offset"].text()) if manual else 0.0,
+            "replace": self.replace.isChecked(),
+        }
+
+    def files_button(self, row: int) -> _FilesButton:
+        """Return the Files button of a table row."""
+        return self.table.cellWidget(row, 2)
+
+    def _add_options(self) -> None:
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+
+        self.import_mode = SegmentedControl(["Auto", "Manual"], default=0)
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(16)
+        mode_row.addWidget(self.import_mode)
+        grid.addWidget(_field_label("Import"), 0, 0)
+        grid.addLayout(mode_row, 0, 1)
+
+        self.manual = QWidget()
+        fields = QHBoxLayout(self.manual)
+        fields.setContentsMargins(0, 0, 0, 0)
+        fields.setSpacing(8)
+        self.overrides = {}
+        for name, value in (("Sampling rate", "1.0"), ("Offset", "0")):
+            edit = QLineEdit(value)
+            edit.setFixedHeight(Colors.WIDGET_HEIGHT)
+            edit.setFixedWidth(72)
+            edit.setStyleSheet("padding: 0px 8px;")
+            fields.addWidget(_field_label(name))
+            fields.addWidget(edit)
+            fields.addSpacing(16)
+            self.overrides[name] = edit
+        fields.addStretch(1)
+        self.manual.setVisible(False)
+        self.import_mode.selectionChanged.connect(
+            lambda text: self.manual.setVisible(text == "Manual")
+        )
+        mode_row.addWidget(self.manual)
+        mode_row.addStretch(1)
+
+        self.replace = QCheckBox("Replace objects imported from the same file")
+        grid.addWidget(self.replace, 1, 1)
+
+        layout = self.layout()
+        layout.insertSpacing(layout.indexOf(self.footer), 16)
+        layout.insertLayout(layout.indexOf(self.footer), grid)
+        return None
+
+    def _rescan(self) -> None:
+        scan = (self._folder(), self.subfolders.isChecked())
+        if scan == self._scanned:
+            return None
+        self._scanned = scan
+        self._order = None
+        folder, recursive = scan
+        self._tomograms = scan_files(folder, recursive) if folder else []
+        self._chosen = {}
+        if self.key_input.isModified():
+            return self._rematch()
+        return self._detect()
+
+    def _detect(self) -> None:
+        found = detect_key(
+            self._sessions,
+            self._tomograms,
+            self._root(),
+            case_sensitive=self.case_sensitive.isChecked(),
+            several=True,
+        )
+        self.key_input.blockSignals(True)
+        self.key_input.setText(found or "")
+        self.key_input.blockSignals(False)
+        return self._rematch()
+
+    def _rematch(self) -> None:
+        try:
+            matches = match_tomograms(
+                self._sessions,
+                self._tomograms,
+                root=self._root(),
+                key=self.key_input.text(),
+                case_sensitive=self.case_sensitive.isChecked(),
+            )
+        except re.error as e:
+            return self._set_caption(f"Invalid pattern: {e}", Colors.ERROR)
+
+        self._candidates = {m.session: list(m.candidates) for m in matches}
+        for session, files in self._candidates.items():
+            self._chosen.setdefault(session, list(files))
+        self._rows = sorted(self._sessions, key=natural_sort_key)
+
+        example = next((s for s in self._rows if self._candidates[s]), None)
+        text = "Example: no match yet"
+        if example is not None:
+            names = ", ".join(os.path.basename(f) for f in self._candidates[example])
+            text = f"Example: {strip_extension(os.path.basename(example))}  →  {names}"
+        self._set_caption(text, Colors.TEXT_MUTED)
+        self._populate()
+        return self._refresh()
+
+    def _populate(self) -> None:
+        self.table.setRowCount(len(self._rows))
+        metrics = self.table.fontMetrics()
+        width = metrics.horizontalAdvance("Session")
+        for i, session in enumerate(self._rows):
+            item = QTableWidgetItem(strip_extension(os.path.basename(session)))
+            item.setToolTip(session)
+            width = max(width, metrics.horizontalAdvance(item.text()))
+            self.table.setItem(i, 0, item)
+            self.table.setItem(i, 1, QTableWidgetItem())
+            if not isinstance(self.files_button(i), _FilesButton):
+                self.table.setCellWidget(i, 2, _FilesButton(self._on_files))
+            button = self.files_button(i)
+            button.setProperty("session", session)
+            button.set_files(self._candidates[session], self._chosen[session])
+        self.table.horizontalHeader().resizeSection(0, width + 48)
+        return None
+
+    def _on_files(self, button: _FilesButton, added: list[str] | None) -> None:
+        session = button.property("session")
+        if added:
+            candidates, chosen = self._candidates[session], self._chosen[session]
+            candidates += [p for p in added if p not in candidates]
+            chosen += [p for p in added if p not in chosen]
+            button.set_files(candidates, chosen)
+        else:
+            self._chosen[session] = button.chosen()
+        return self._refresh()
+
+    def _refresh(self) -> None:
+        for i, session in enumerate(self._rows):
+            count = len(self._chosen.get(session, []))
+            item = self.table.item(i, 1)
+            item.setText({0: "No files", 1: "1 file"}.get(count, f"{count} files"))
+            color = Colors.WARNING if count == 0 else Colors.TEXT_SECONDARY
+            item.setForeground(QColor(color))
+        files = sum(len(v) for v in self._chosen.values())
+        sessions = sum(bool(v) for v in self._chosen.values())
+        self.footer.set_info(f"Adds {files} files to {sessions} sessions")
+        return None

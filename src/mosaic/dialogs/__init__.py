@@ -1,4 +1,5 @@
 from ..dts import DTSScreeningDialog as DTSScreeningDialog
+from .add_to_sessions import AddToSessionsDialog as AddToSessionsDialog
 from .backmapping import MeshMappingDialog as MeshMappingDialog
 from .batch_rename import BatchRenameDialog as BatchRenameDialog
 from .cropping import DistanceCropDialog as DistanceCropDialog
