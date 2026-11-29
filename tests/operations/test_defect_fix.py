@@ -1,5 +1,6 @@
 import igl
 import numpy as np
+import pytest
 
 from mosaic.meshing.defects import fix
 from mosaic.meshing.defects.check import check_mesh
@@ -125,3 +126,234 @@ def test_fold_over_is_fixed_without_moving_the_surface():
     surface = trimesh.Trimesh(vs, fs, process=False)
     _, distance, _ = trimesh.proximity.closest_point(surface, result.vertices)
     assert distance.max() < 2
+
+
+def _two_distant_defects():
+    import trimesh
+
+    sphere = trimesh.creation.icosphere(subdivisions=5, radius=100)
+    vs, fs = np.asarray(sphere.vertices, float), np.asarray(sphere.faces).copy()
+    top, bottom = int(np.argmax(vs[:, 2])), int(np.argmin(vs[:, 2]))
+    flip = np.flatnonzero(np.isin(fs, top).any(axis=1))[0]
+    fs[flip] = fs[flip, ::-1]
+    return vs, fs[~np.isin(fs, bottom).any(axis=1)]
+
+
+def test_fix_checks_only_the_piece_around_the_defect(monkeypatch):
+    vs, fs = _two_distant_defects()
+    found = check_mesh(vs, fs)
+    real = fix._check
+    sizes = []
+
+    def recording(vertices, faces, *args, **kwargs):
+        sizes.append(len(faces))
+        return real(vertices, faces, *args, **kwargs)
+
+    monkeypatch.setattr(fix, "_check", recording)
+    fix_defect(vs, fs, next(d for d in found if d.kind == "twisted"), defects=found)
+    assert sizes and max(sizes) < len(fs) / 4
+
+
+def test_fix_reports_the_defects_left_in_the_whole_mesh():
+    vs, fs = _two_distant_defects()
+    found = check_mesh(vs, fs)
+    result = fix_defect(
+        vs, fs, next(d for d in found if d.kind == "twisted"), defects=found
+    )
+    fresh = check_mesh(result.vertices, result.faces)
+    assert [d.kind for d in result.defects] == [d.kind for d in fresh] == ["hole"]
+    np.testing.assert_array_equal(
+        np.sort(result.defects[0].vertices), np.sort(fresh[0].vertices)
+    )
+
+
+def test_fix_leaves_the_mesh_outside_the_piece_untouched():
+    vs, fs = _two_distant_defects()
+    found = check_mesh(vs, fs)
+    result = fix_defect(
+        vs, fs, next(d for d in found if d.kind == "twisted"), defects=found
+    )
+    far = vs[:, 2] < 0
+    kept = _rows(np.round(vs, 9)[fs[far[fs].all(axis=1)]].reshape(-1, 9))
+    after = _rows(np.round(result.vertices, 9)[result.faces].reshape(-1, 9))
+    assert kept <= after
+
+
+def _sheet(z, size=12):
+    x, y = np.meshgrid(np.arange(size, dtype=float), np.arange(size, dtype=float))
+    vs = np.column_stack([x.ravel(), y.ravel(), np.full(x.size, z)])
+    i = np.arange(size - 1)[:, None] * size + np.arange(size - 1)
+    i = i.ravel()
+    fs = np.vstack(
+        [
+            np.column_stack([i, i + 1, i + size]),
+            np.column_stack([i + 1, i + size + 1, i + size]),
+        ]
+    )
+    return vs, fs
+
+
+def test_entry_crossed_by_the_fixed_spot_is_checked_again():
+    lower, faces = _sheet(0.0)
+    upper, _ = _sheet(0.5)
+    spike = 6 * 12 + 6
+    lower[spike, 2] = 1.0
+    vs = np.vstack([lower, upper])
+    fs = np.vstack([faces, faces + len(lower)])
+    found = check_mesh(vs, fs)
+    assert [d.kind for d in found] == ["self", "self"]
+    entry = next(d for d in found if spike in d.vertices)
+    result = fix_defect(vs, fs, entry, defects=found)
+    fresh = check_mesh(result.vertices, result.faces)
+    assert [d.kind for d in result.defects] == [d.kind for d in fresh]
+
+
+def _tube(rows=100, sections=16, spacing=0.4):
+    angle = 2 * np.pi * np.arange(sections) / sections
+    z = spacing * np.arange(rows)
+    vs = np.column_stack(
+        [
+            np.tile(np.cos(angle), rows),
+            np.tile(np.sin(angle), rows),
+            np.repeat(z, sections),
+        ]
+    )
+    i = (np.arange(rows - 1)[:, None] * sections + np.arange(sections)).ravel()
+    j = (i // sections) * sections + (i + 1) % sections
+    fs = np.vstack(
+        [
+            np.column_stack([i, j, i + sections]),
+            np.column_stack([j, j + sections, i + sections]),
+        ]
+    )
+    return vs, fs
+
+
+@pytest.mark.parametrize("offset", range(4, 16))
+def test_entries_near_the_edge_of_the_piece_are_kept(offset):
+    vs, fs = _tube()
+    centre = vs[fs].mean(axis=1)[:, 2]
+    fs = fs.copy()
+    flip = int(np.argmin(np.abs(centre - 16)))
+    fs[flip] = fs[flip, ::-1]
+    vs, fs = _split_sliver(vs, fs, int(np.argmin(np.abs(centre - 16 - 0.4 * offset))))
+    found = check_mesh(vs, fs)
+    assert sorted(d.kind for d in found) == ["hole", "hole", "tiny", "twisted"]
+    entry = next(d for d in found if d.kind == "twisted")
+    result = fix_defect(vs, fs, entry, defects=found)
+    fresh = check_mesh(result.vertices, result.faces)
+    assert sorted(d.kind for d in result.defects) == sorted(d.kind for d in fresh)
+
+
+def test_fix_all_fixes_distant_defects_in_one_round(monkeypatch):
+    vs, fs = _two_distant_defects()
+    found = check_mesh(vs, fs)
+    rounds = []
+    real = fix._lookup
+    monkeypatch.setattr(
+        fix, "_lookup", lambda *a, **k: rounds.append(1) or real(*a, **k)
+    )
+    result = fix.fix_all(vs, fs, found, {"twisted", "hole"})
+    assert result.outcome == "fixed"
+    assert result.defects == check_mesh(result.vertices, result.faces) == []
+    assert len(rounds) == 1
+
+
+def test_fix_all_fixes_neighbours_whose_pieces_overlap():
+    vs, fs = _tube()
+    centre = vs[fs].mean(axis=1)[:, 2]
+    fs = fs.copy()
+    for z in (12, 16):
+        flip = int(np.argmin(np.abs(centre - z)))
+        fs[flip] = fs[flip, ::-1]
+    found = check_mesh(vs, fs)
+    assert sorted(d.kind for d in found) == ["hole", "hole", "twisted", "twisted"]
+    result = fix.fix_all(vs, fs, found, {"twisted"})
+    fresh = check_mesh(result.vertices, result.faces)
+    assert result.outcome == "fixed"
+    assert sorted(d.kind for d in result.defects) == sorted(d.kind for d in fresh)
+    assert sorted(d.kind for d in fresh) == ["hole", "hole"]
+
+
+def test_fix_all_leaves_kinds_it_was_not_given():
+    vs, fs = _two_distant_defects()
+    result = fix.fix_all(vs, fs, check_mesh(vs, fs), {"twisted"})
+    assert [d.kind for d in result.defects] == ["hole"]
+    assert [d.kind for d in check_mesh(result.vertices, result.faces)] == ["hole"]
+
+
+def test_fix_all_returns_none_when_nothing_is_fixed(monkeypatch):
+    monkeypatch.setattr(fix, "fill_loop", lambda *args, **kwargs: None)
+    vs, fs = _holed()
+    assert fix.fix_all(vs, fs, check_mesh(vs, fs), {"hole"}) is None
+
+
+def test_fix_all_reports_progress_up_to_the_total():
+    vs, fs = _two_distant_defects()
+    calls = []
+    fix.fix_all(
+        vs,
+        fs,
+        check_mesh(vs, fs),
+        {"twisted", "hole"},
+        progress=lambda *a: calls.append(a),
+    )
+    assert calls[-1] == (2, 2)
+
+
+def test_fix_can_cut_away_a_whole_small_piece():
+    vs, fs = _icosphere()
+    tet = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float) + [30, 0, 0]
+    tet_fs = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 3, 2]]) + len(vs)
+    vs, fs = np.vstack([vs, tet]), np.vstack([fs, tet_fs])
+    found = check_mesh(vs, fs)
+    entry = next(d for d in found if (d.vertices >= len(vs) - 4).all())
+    result = fix_defect(vs, fs, entry, defects=found)
+    assert check_mesh(result.vertices, result.faces) == result.defects == []
+
+
+def _twisted_tube():
+    vs, fs = _tube(rows=60)
+    centre = vs[fs].mean(axis=1)[:, 2]
+    fs = fs.copy()
+    for z in (4, 7, 10, 13):
+        flip = int(np.argmin(np.abs(centre - z)))
+        fs[flip] = fs[flip, ::-1]
+    return vs, fs
+
+
+def test_fix_all_check_follows_the_mean_face_area():
+    from mosaic.meshing.defects.check import _face_areas
+
+    vs, fs = _twisted_tube()
+    moved = fix.fix_all(vs, fs, check_mesh(vs, fs), {"twisted"})
+    before = _face_areas(vs, fs).mean()
+    after = _face_areas(moved.vertices, moved.faces).mean()
+    assert after > 1.005 * before
+
+    face = int(np.argmin(np.abs(vs[fs].mean(axis=1)[:, 2] - 20)))
+    a, b, c = fs[face]
+    share = 0.1 * (before + after) / 2 / _face_areas(vs, fs[[face]])[0]
+    vs = np.vstack([vs, vs[a] + share * (vs[b] - vs[a]) + share * (vs[c] - vs[a])])
+    n = len(vs) - 1
+    fs = np.vstack([np.delete(fs, face, axis=0), [[a, b, n], [b, c, n], [c, a, n]]])
+
+    result = fix.fix_all(vs, fs, check_mesh(vs, fs), {"twisted"})
+    fresh = check_mesh(result.vertices, result.faces)
+    assert sorted(d.kind for d in result.defects) == sorted(d.kind for d in fresh)
+
+
+def test_fix_removes_a_loose_pillow_of_two_faces():
+    from mosaic.meshing.defects.check import _face_areas
+
+    vs, fs = _icosphere()
+    side = np.sqrt(0.02 * _face_areas(vs, fs).mean())
+    pillow = np.array([[30, 0, 0], [30 + side, 0, 0], [30, side, 0]], float)
+    n = len(vs)
+    vs = np.vstack([vs, pillow])
+    fs = np.vstack([fs, [[n, n + 1, n + 2], [n, n + 2, n + 1]]])
+    found = check_mesh(vs, fs)
+    assert [d.kind for d in found] == ["tiny"]
+    result = fix_defect(vs, fs, found[0], defects=found)
+    assert result.outcome == "fixed"
+    assert check_mesh(result.vertices, result.faces) == result.defects == []

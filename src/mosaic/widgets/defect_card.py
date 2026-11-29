@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
     from ..geometry import Geometry
     from ..interactor import DataContainerInteractor
+    from ..meshing.defects.check import MeshDefect
     from ..meshing.defects.fix import FixResult
     from .defect_highlight import DefectHighlight
 
@@ -68,8 +69,11 @@ class DefectCard(ViewportHUD):
         scene: Callable[[], "Iterable[Geometry]"] = tuple,
         fade: float = 0.2,
     ):
+        from .defect_highlight import DefectHighlight
+
         super().__init__(parent)
         self.highlight = highlight
+        self._leftover = DefectHighlight(highlight.renderer)
         self._render = render
         self._resolve = resolve
         self._scene = scene
@@ -103,16 +107,24 @@ class DefectCard(ViewportHUD):
             self._value() for _ in range(4)
         )
         close = self._button("✕", "close")
+        self._fix_all = self._button("Fix all", "flat")
+        index = QHBoxLayout()
+        index.setSpacing(6)
+        index.addWidget(self._index_label, 1)
+        index.addWidget(self._fix_all)
         for row, (key, value) in enumerate(
             (
                 ("Object", self._name),
                 ("Defect", self._what),
-                ("Index", self._index_label),
+                ("Index", index),
                 ("Status", self._status),
             )
         ):
             grid.addWidget(QLabel(key), row, 0)
-            grid.addWidget(value, row, 1)
+            if value is index:
+                grid.addLayout(index, row, 1, 1, 2)
+            else:
+                grid.addWidget(value, row, 1)
         grid.addWidget(close, 0, 2, Qt.AlignmentFlag.AlignTop)
         grid.setColumnStretch(1, 1)
         column.addLayout(grid)
@@ -132,6 +144,7 @@ class DefectCard(ViewportHUD):
         self._prev.clicked.connect(lambda: self.step(-1))
         self._next.clicked.connect(lambda: self.step(1))
         self._fix.clicked.connect(self.fix)
+        self._fix_all.clicked.connect(self.fix_all)
         close.clicked.connect(self.close_card)
         self.hide()
 
@@ -228,6 +241,7 @@ class DefectCard(ViewportHUD):
         self._restore_scene()
         self._geometry = self._model = None
         self.highlight.hide()
+        self._leftover.hide()
         self.hide()
         self.closed.emit()
         self._render()
@@ -252,26 +266,57 @@ class DefectCard(ViewportHUD):
 
     def fix(self) -> None:
         """Fix the shown defect in the background."""
-        from .. import parallel
         from ..meshing.defects.check import KINDS
 
         entries = shown_defects(self._model)
         if self._geometry is None or not entries:
             return None
         defect = entries[self._index]
-        geometry, model = self._geometry, self._model
         label = KINDS[defect.kind].label
+        self._submit(f"Fix {label}", _fix_or_none, defect)
+        return None
+
+    def fix_all(self) -> None:
+        """Fix every shown defect of the mesh in one background job."""
+        entries = shown_defects(self._model)
+        if self._geometry is None or not entries:
+            return None
+        model = self._model
+        self._stop_glow()
+        self.highlight.show(
+            model.vertices,
+            model.triangles,
+            _together(entries),
+            aim=False,
+            base_color=self._base_color(),
+        )
+        low, high = model.vertices.min(axis=0), model.vertices.max(axis=0)
+        self.highlight.renderer.ResetCamera(*np.column_stack([low, high]).ravel())
+        self._what.setText("All shown")
+        self._index_label.setText(f"{len(entries):,}")
+        self._render()
+        kinds = {d.kind for d in entries}
+        self._submit("Fix all", _fix_all_or_none, kinds, count=len(entries))
+        return None
+
+    def _submit(
+        self, label: str, func: Callable, argument: object, count: int | None = None
+    ) -> None:
+        from .. import parallel
+
+        geometry, model = self._geometry, self._model
         submitted = (model.vertices.copy(), model.triangles.copy())
         state = (_points(geometry), *submitted)
         self._set_status("Fixing")
-        for button in (self._prev, self._next, self._fix):
+        for button in (self._prev, self._next, self._fix, self._fix_all):
             button.setEnabled(False)
         parallel.submit_task(
-            f"Fix {label} {geometry._meta.get('name', '')}".rstrip(),
-            _fix_or_none,
-            lambda result: self._on_fixed(geometry, state, label, result),
+            f"{label} {geometry._meta.get('name', '')}".rstrip(),
+            func,
+            lambda result: self._on_fixed(geometry, state, label, result, count),
             *submitted,
-            defect,
+            argument,
+            model._defects,
         )
         return None
 
@@ -281,6 +326,7 @@ class DefectCard(ViewportHUD):
         state: tuple[np.ndarray, np.ndarray, np.ndarray],
         label: str,
         result: "FixResult | None",
+        count: int | None = None,
     ) -> None:
         from ..meshing.defects.check import MeshDefect
         from ..sculpt.adapter import push_topology_undo, swap_geometry_topology
@@ -305,7 +351,7 @@ class DefectCard(ViewportHUD):
         if np.array_equal(self._model.triangles, result.faces):
             self._model._defects = result.defects
         push_topology_undo(
-            f"Fix {label}",
+            label,
             geometry.uuid,
             before,
             (result.vertices, result.faces),
@@ -326,12 +372,28 @@ class DefectCard(ViewportHUD):
             base_color=self._base_color(),
         )
         self._fixed = True
-        self._set_status(
-            "Fixed" if result.outcome == "fixed" else "Improved", "success"
-        )
-        several = len(shown_defects(self._model)) > 0
-        self._prev.setEnabled(several)
-        self._next.setEnabled(several)
+        entries = shown_defects(self._model)
+        left = len(entries)
+        if count is not None and entries:
+            self._leftover.show(
+                self._model.vertices,
+                self._model.triangles,
+                _together(entries),
+                aim=False,
+                base_color=self._base_color(),
+            )
+        if count is None:
+            status = "Fixed" if result.outcome == "fixed" else "Improved"
+        elif left == 0:
+            status = "Fixed all"
+        else:
+            status = f"Fixed {max(count - left, 0):,}"
+        self._set_status(status, "success")
+        if count is not None:
+            self._index = 0
+            self._index_label.setText(f"{left:,} left" if left else "")
+        for button in (self._prev, self._next, self._fix_all):
+            button.setEnabled(left > 0)
         self._hold.start()
         self._redraw()
         return None
@@ -391,11 +453,13 @@ class DefectCard(ViewportHUD):
         from ..meshing.defects.check import KINDS
 
         self._stop_glow()
+        self._leftover.hide()
         entries = shown_defects(self._model)
         several = len(entries) > 1
         self._prev.setEnabled(several)
         self._next.setEnabled(several)
         self._fix.setEnabled(bool(entries))
+        self._fix_all.setEnabled(bool(entries))
         if not entries:
             self.highlight.hide()
             self._what.setText("None left")
@@ -470,18 +534,43 @@ def connect_defect_card(
     return refresh
 
 
+def _together(entries: "list[MeshDefect]") -> "MeshDefect":
+    """One entry covering the vertices of all ``entries``."""
+    from ..meshing.defects.check import MeshDefect
+
+    return MeshDefect("all", np.unique(np.concatenate([d.vertices for d in entries])))
+
+
 def _points(geometry: "Geometry") -> np.ndarray:
     return np.array(geometry.points)
 
 
+def _fix_all_or_none(
+    vertices: np.ndarray, faces: np.ndarray, kinds: set[str], defects: list
+) -> "FixResult | None":
+    """Run Fix all in a worker, reporting to the task list."""
+    from .. import parallel
+    from ..meshing.defects import fix
+
+    def progress(done: int, total: int) -> None:
+        parallel.report_progress(current=done, total=total)
+        return None
+
+    try:
+        return fix.fix_all(vertices, faces, defects, kinds, progress=progress)
+    except Exception:
+        logging.getLogger(__name__).exception("Fixing mesh defects failed")
+        return None
+
+
 def _fix_or_none(
-    vertices: np.ndarray, faces: np.ndarray, defect: object
+    vertices: np.ndarray, faces: np.ndarray, defect: object, defects: list
 ) -> "FixResult | None":
     """Run the fix in a worker; a failure counts as nothing to apply."""
     from ..meshing.defects import fix
 
     try:
-        return fix.fix_defect(vertices, faces, defect)
+        return fix.fix_defect(vertices, faces, defect, defects)
     except Exception:
         logging.getLogger(__name__).exception("Fixing a mesh defect failed")
         return None

@@ -72,7 +72,7 @@ QPushButton:checked {{
 QPushButton:disabled {{
     color: rgba(255, 255, 255, 0.25);
 }}
-QPushButton#close {{
+QPushButton#close, QPushButton#flat {{
     background: transparent;
     border: none;
     padding: 2px 6px;

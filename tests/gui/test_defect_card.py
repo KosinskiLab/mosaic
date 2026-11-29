@@ -343,3 +343,146 @@ def test_card_fades_the_scene_and_restores_it(qapp, shown_kinds):
     card.close_card()
     assert geometry.actor.GetProperty().GetOpacity() == 1.0
     assert other.actor.GetProperty().GetOpacity() == 0.6
+
+
+def test_fix_does_not_check_the_whole_mesh_again(
+    qapp, shown_kinds, inline_tasks, monkeypatch
+):
+    from mosaic.meshing.defects import fix
+
+    monkeypatch.setattr(fix, "check_mesh", lambda *args, **kwargs: pytest.fail())
+    geometry = _geometry(*_holed())
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix(card, inline_tasks)
+    assert card.status == "Fixed"
+
+
+def _fix_all(card, held):
+    card.fix_all()
+    held.pop()()
+
+
+def test_fix_all_fixes_every_shown_entry(qapp, shown_kinds, inline_tasks):
+    from mosaic.widgets.container_list import shown_defects
+
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    assert len(shown_defects(geometry.model)) == 2
+    _fix_all(card, inline_tasks)
+    assert shown_defects(geometry.model) == []
+    assert card.status == "Fixed all"
+
+
+def test_fix_all_leaves_unshown_kinds(qapp, shown_kinds, inline_tasks):
+    from mosaic.widgets.container_list import shown_defects
+
+    Settings.ui.mesh_check_tiny = False
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix_all(card, inline_tasks)
+    Settings.ui.mesh_check_tiny = True
+    assert [d.kind for d in shown_defects(geometry.model)] == ["tiny"]
+
+
+def test_fix_all_is_one_undo_step(qapp, shown_kinds, inline_tasks):
+    from mosaic.undo import STACK
+
+    geometry = _two_entries()
+    vertices = geometry.model.vertices.copy()
+    triangles = geometry.model.triangles.copy()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix_all(card, inline_tasks)
+    STACK.undo()
+    np.testing.assert_array_equal(geometry.model.vertices, vertices)
+    np.testing.assert_array_equal(geometry.model.triangles, triangles)
+
+
+def test_buttons_wait_while_fix_all_runs(qapp, shown_kinds, inline_tasks):
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    card.fix_all()
+    assert not any(
+        b.isEnabled() for b in (card._prev, card._next, card._fix, card._fix_all)
+    )
+    inline_tasks.pop()()
+    assert card._prev.isEnabled() is False and card._fix_all.isEnabled() is False
+
+
+def _vertices(entries):
+    return np.unique(np.concatenate([d.vertices for d in entries]))
+
+
+def test_fix_all_lights_every_shown_entry_while_running(
+    qapp, shown_kinds, inline_tasks
+):
+    from mosaic.widgets.container_list import shown_defects
+
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    card.fix_all()
+    np.testing.assert_array_equal(
+        np.unique(card.highlight.defect.vertices),
+        _vertices(shown_defects(geometry.model)),
+    )
+
+
+def test_fix_all_frames_the_whole_object(qapp, shown_kinds, inline_tasks):
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    card.fix_all()
+    vertices = geometry.model.vertices
+    camera = card.highlight.renderer.GetActiveCamera()
+    centre = (vertices.min(axis=0) + vertices.max(axis=0)) / 2
+    np.testing.assert_allclose(camera.GetFocalPoint(), centre)
+    distance = np.linalg.norm(np.subtract(camera.GetPosition(), centre))
+    assert distance > np.ptp(vertices, axis=0).max()
+
+
+def _fix_one_of_all(monkeypatch):
+    from mosaic.meshing.defects import fix
+
+    monkeypatch.setattr(
+        fix,
+        "fix_all",
+        lambda vs, fs, defects, kinds, progress=None: fix.fix_defect(
+            vs, fs, defects[0], defects
+        ),
+    )
+
+
+def test_fix_all_shows_leftovers_next_to_the_fixed_glow(
+    qapp, shown_kinds, inline_tasks, monkeypatch
+):
+    from mosaic.widgets.container_list import shown_defects
+
+    _fix_one_of_all(monkeypatch)
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix_all(card, inline_tasks)
+    left = shown_defects(geometry.model)
+    assert len(left) == 1
+    assert card.highlight.defect.kind == "fixed"
+    np.testing.assert_array_equal(
+        np.unique(card._leftover.defect.vertices), _vertices(left)
+    )
+
+
+def test_stepping_after_fix_all_returns_to_one_entry(
+    qapp, shown_kinds, inline_tasks, monkeypatch
+):
+    _fix_one_of_all(monkeypatch)
+    geometry = _two_entries()
+    card, _ = _card([geometry])
+    card.open(geometry)
+    _fix_all(card, inline_tasks)
+    card.step(1)
+    assert card._leftover.defect is None
+    assert card.highlight.defect.kind != "fixed"

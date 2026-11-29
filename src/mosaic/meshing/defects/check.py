@@ -88,14 +88,67 @@ def check_mesh(
     if len(faces) == 0:
         return []
     vertices = np.asarray(vertices, dtype=np.float64)
-    holes, marks, fold = _problems(vertices, faces, max_hole_fraction, fold_degrees)
+    face_area = _face_areas(vertices, faces)
+    hole_area = _hole_areas(vertices, faces, face_area, max_hole_fraction)
+    tiny_area = 0.1 * float(face_area.mean())
+    return _check(vertices, faces, hole_area, tiny_area, fold_degrees, fold_rings)
+
+
+def _hole_areas(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    face_area: np.ndarray,
+    max_hole_fraction: float,
+) -> np.ndarray:
+    """Return per vertex the largest area of a hole on its connected piece."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(vertices)
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]]])
+    adjacency = coo_matrix(
+        (np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(n, n)
+    )
+    count, piece = connected_components(adjacency, directed=False)
+    piece_area = np.bincount(piece[faces[:, 0]], weights=face_area, minlength=count)
+    return max_hole_fraction * piece_area[piece]
+
+
+def _check(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    hole_area: np.ndarray,
+    tiny_area: float,
+    fold_degrees: float = 120.0,
+    fold_rings: int = 2,
+    ignore: np.ndarray | None = None,
+) -> list[MeshDefect]:
+    """Run :py:func:`check_mesh` with its area thresholds given.
+
+    Vertices in the ``ignore`` mask are never marked and no hole has them on
+    its rim, for the cut edge of a piece of a larger mesh.
+    """
+    if len(faces) == 0:
+        return []
+    holes, marks, fold = _problems(vertices, faces, hole_area, tiny_area, fold_degrees)
+    if ignore is not None:
+        holes = [h for h in holes if not ignore[h.vertices].any()]
+        marks = {kind: mark & ~ignore for kind, mark in marks.items()}
     return _group(vertices, faces, holes, marks, fold, fold_rings)
+
+
+def _face_areas(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    tri = vertices[faces]
+    return 0.5 * np.linalg.norm(
+        np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
+    )
 
 
 def _problems(
     vertices: np.ndarray,
     faces: np.ndarray,
-    max_hole_fraction: float,
+    hole_area: np.ndarray,
+    tiny_area: float,
     fold_degrees: float,
 ) -> tuple[list[MeshDefect], dict[str, np.ndarray], np.ndarray]:
     """Return the holes, a vertex mask per bad kind, and the folded vertices."""
@@ -111,20 +164,9 @@ def _problems(
     )
     uses = counts[inverse]
 
-    tri = vertices[faces]
-    face_area = 0.5 * np.linalg.norm(
-        np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
-    )
-
     holes = []
     boundary = directed[uses == 1]
     if len(boundary):
-        adjacency = coo_matrix(
-            (np.ones(len(directed)), (directed[:, 0], directed[:, 1])), shape=(n, n)
-        )
-        _, piece = connected_components(adjacency, directed=False)
-        piece_area = np.bincount(piece[faces[:, 0]], weights=face_area)
-
         loops = coo_matrix(
             (np.ones(len(boundary)), (boundary[:, 0], boundary[:, 1])), shape=(n, n)
         )
@@ -135,7 +177,7 @@ def _problems(
             mask = edge_loop == label
             area = 0.5 * np.linalg.norm(cross[mask].sum(axis=0))
             edges = boundary[mask]
-            if area < max_hole_fraction * piece_area[piece[edges[0, 0]]]:
+            if area < hole_area[edges[0, 0]]:
                 holes.append(MeshDefect("hole", np.unique(edges)))
 
     marks = {}
@@ -157,7 +199,7 @@ def _problems(
     if len(shared):
         marks["nonmanifold"] = _mask(n, shared)
 
-    tiny = face_area < 0.1 * face_area.mean()
+    tiny = _face_areas(vertices, faces) < tiny_area
     if tiny.any():
         marks["tiny"] = _mask(n, faces[tiny].ravel())
 

@@ -173,3 +173,13 @@ def test_fairing_ignores_trouble_far_from_the_patch(monkeypatch):
     monkeypatch.setattr(repair, "_robust_laplacian", poisoned)
     faired = repair.fair_mesh(vs, fs, vids)
     assert np.isfinite(faired).all()
+
+
+def test_fairing_returns_untouched_vertices_exactly():
+    from mosaic.meshing import repair
+
+    vs, fs = _noisy_sphere()
+    vids = get_ring_vertices(vs, fs, [0], 3)
+    faired = repair.fair_mesh(vs, fs, vids)
+    outside = np.setdiff1d(np.arange(len(vs)), vids)
+    np.testing.assert_array_equal(faired[outside], vs[outside])

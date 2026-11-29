@@ -465,7 +465,8 @@ def fair_mesh(
     if smoothness == 0 and curvature_weight == 0 and pressure == 0:
         return vs
 
-    vs = np.asarray(vs, dtype=np.float64).copy()
+    original = np.asarray(vs, dtype=np.float64)
+    vs = original.copy()
     vids = np.asarray(vids)
     if n_ring > 0:
         vids = np.asarray(list(get_ring_vertices(vs, fs, vids, n=n_ring)))
@@ -493,9 +494,9 @@ def fair_mesh(
         out_sub[sub_vids] += (pressure / vs_scale) * normals[sub_vids]
         out_sub = _fair_mesh(out_sub, sub_fs, sub_vids, **fair_kwargs)
 
-    out_vs = vs.copy()
-    out_vs[kept] = out_sub
-    return out_vs * vs_scale + vs_center
+    out_vs = original.copy()
+    out_vs[vids] = out_sub[sub_vids] * vs_scale + vs_center
+    return out_vs
 
 
 def triangulation_refine_leipa(
