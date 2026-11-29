@@ -128,6 +128,7 @@ class App(QMainWindow):
         self.cdata = MosaicData(self.vtk_widget)
         self.cdata.thumbnail_provider = self._capture_thumbnail
         self._current_session_path = None
+        self._locked_sessions = set()
 
         self.renderer = vtk.vtkRenderer()
         self.render_window = self.vtk_widget.GetRenderWindow()
@@ -1304,10 +1305,41 @@ class App(QMainWindow):
             widget.activate()
             self.batch_navigator_action.setIcon(icon("ph.compass", role="primary"))
 
+    def _lock_sessions(self, widget: "SessionListWidget", paths: list[str]):
+        """Disable the session list and refuse loading *paths* while a job writes them."""
+        from .formats.session import session_save_path
+
+        self._locked_sessions = {
+            os.path.realpath(p)
+            for path in paths
+            for p in (path, session_save_path(path))
+        }
+        widget.setEnabled(False)
+        return None
+
+    def _unlock_sessions(self, widget: "SessionListWidget"):
+        """Release the sessions a job locked and enable the session list."""
+        self._locked_sessions = set()
+        widget.setEnabled(True)
+        return None
+
+    def _sessions_busy(self) -> bool:
+        """Warn and return True while a job is writing session files."""
+        if not self._locked_sessions:
+            return False
+        self.status_indicator.show_task(
+            "Sessions are being written, try again when it finishes", warning=True
+        )
+        return True
+
     def _open_link_tomograms(self):
+        """Ask for the tomogram of each listed session and write the links."""
         from .dialogs.link_tomograms import LinkTomogramsDialog
         from .formats.tomogram_matching import write_tomogram_links
         from .parallel import submit_io_task
+
+        if self._sessions_busy():
+            return None
 
         widget = self._session_list_widget
         dialog = LinkTomogramsDialog(widget.session_files, parent=self)
@@ -1318,12 +1350,18 @@ class App(QMainWindow):
         if not changes:
             return None
 
-        submit_io_task(
-            "Link tomograms",
-            write_tomogram_links,
-            lambda result: self._apply_link_result(widget, changes, result),
-            changes,
-        )
+        self._lock_sessions(widget, list(changes))
+        try:
+            submit_io_task(
+                "Link tomograms",
+                write_tomogram_links,
+                lambda result: self._apply_link_result(widget, changes, result),
+                changes,
+            )
+        except Exception as exc:
+            self._unlock_sessions(widget)
+            self.status_indicator.show_task("Link tomograms failed", warning=True)
+            print(f"Link tomograms: {exc}")
         return None
 
     def _apply_link_result(
@@ -1334,6 +1372,7 @@ class App(QMainWindow):
     ):
         from .formats.tomogram_matching import link_summary
 
+        self._unlock_sessions(widget)
         current = self._current_session_path
         widget.replace_paths(result.paths)
         if current in changes and current not in result.errors:
@@ -1353,8 +1392,10 @@ class App(QMainWindow):
             _AddResult,
             _colliding_targets,
         )
-        from .formats.session import session_save_path
         from .parallel import submit_io_task
+
+        if self._sessions_busy():
+            return None
 
         widget = self._session_list_widget
         dialog = AddToSessionsDialog(widget.session_files, parent=self)
@@ -1385,12 +1426,7 @@ class App(QMainWindow):
         if not pending:
             return finish(_AddResult({}, {}, {}))
 
-        widget.setEnabled(False)
-        self._add_to_sessions_locked = {
-            os.path.realpath(p)
-            for path in pending
-            for p in (path, session_save_path(path))
-        }
+        self._lock_sessions(widget, list(pending))
         try:
             submit_io_task(
                 "Add to sessions", _add_to_sessions, finish, pending, **options
@@ -1455,8 +1491,7 @@ class App(QMainWindow):
         """Unlock the session list, apply the written paths and report the run."""
         from .dialogs.add_to_sessions import _add_totals
 
-        self._add_to_sessions_locked = set()
-        widget.setEnabled(True)
+        self._unlock_sessions(widget)
         widget.replace_paths(result.paths)
 
         errors = {**(errors or {}), **result.errors}
@@ -1639,7 +1674,7 @@ class App(QMainWindow):
         self._toggle_appearance_panel()
 
     def _load_session(self, file_path: str):
-        if os.path.realpath(file_path) in getattr(self, "_add_to_sessions_locked", ()):
+        if os.path.realpath(file_path) in self._locked_sessions:
             self.status_indicator.show_task(
                 "Session is being added to, try again when it finishes", warning=True
             )

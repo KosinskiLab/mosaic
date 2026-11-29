@@ -13,6 +13,7 @@ def _apply(errors):
         _current_session_path="a.mosaic",
         _tomogram_link=MagicMock(),
         status_indicator=MagicMock(),
+        _unlock_sessions=Mock(),
     )
     widget = MagicMock()
     result = LinkWriteResult(paths={"a.mosaic": "a.mosaic"}, errors=errors)
