@@ -1,8 +1,6 @@
 """
-Command registry and built-in commands for the Mosaic scripting interface.
-
-Commands are auto-registered from :class:`mosaic.operations.GeometryOperations`
-and :class:`mosaic.properties.GeometryProperties`.
+Register the scripting interface's commands, including those derived from
+geometry operations and properties.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

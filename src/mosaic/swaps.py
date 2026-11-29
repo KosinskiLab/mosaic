@@ -1,9 +1,5 @@
 """
-Container-level geometry swaps shared by the GUI interactor and the REPL.
-
-Holds the reversible-change dataclasses plus the apply/restore helpers.
-Everything operates DataContainerInteractors that expose the underlying
-DataContainer instance as well as their add policy.
+Reversible geometry swaps on data containers, shared by the GUI and the REPL.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

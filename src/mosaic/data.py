@@ -1,10 +1,5 @@
 """
-Implements MosaicData, which is responsible for tracking overall
-application state and mediating interaction between segmentations
-and parametrizations.
-
-Wraps :class:`~mosaic.commands.session.Session` with Qt interactors
-for GUI-driven workflows.
+Application state that wraps a headless session with the GUI's interactors.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

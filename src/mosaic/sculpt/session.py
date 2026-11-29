@@ -1,11 +1,5 @@
 """
-A ``SculptTarget`` owns the float64 working copies of a mesh's vertex and face
-arrays plus the lazy adjacency used by Smooth. A ``SculptSession`` wraps the
-target with stroke state.
-
-Two undo record shapes:
-  - ``PositionRecord``: a stroke (Grab/Smooth) only displaces existing vertices.
-  - ``SnapshotRecord``: a topology-changing op (Patch) replaces both arrays.
+Working mesh arrays and stroke state for a sculpt session.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

@@ -1,9 +1,6 @@
 """
-Headless session manager for the Mosaic scripting interface.
-
-:class:`Session` is the headless equivalent of :class:`~mosaic.data.MosaicData`,
-managing two :class:`~mosaic.container.DataContainer` instances (point clouds
-and fitted models) without Qt or VTK rendering dependencies.
+Headless session holding point clouds and fitted models for scripting, without
+Qt or VTK.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

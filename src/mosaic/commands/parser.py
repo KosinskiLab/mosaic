@@ -1,8 +1,5 @@
 """
-Text command parser for the Mosaic scripting interface.
-
-Parses ``verb [target...] [positional_args...] [key=value ...]`` into a
-structured :class:`ParsedCommand`.
+Parse Mosaic script commands of the form ``verb [targets] [args] [key=value]``.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

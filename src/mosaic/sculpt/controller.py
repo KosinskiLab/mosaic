@@ -1,7 +1,5 @@
 """
-The viewport feeds raw screen events through ``handle_event``. The controller
-owns the brush settings, the active ``SculptSession``, the polydata writer that
-syncs every stamp back to VTK in place, and the overlay actors.
+Turn viewport events into sculpt strokes, picks and previews on the bound mesh.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

@@ -1,8 +1,5 @@
 """
-Lightweight tree-state dataclasses for tracking container hierarchy.
-
-These live in their own module so that headless code (e.g. the scripting
-session) can use them without pulling in Qt or VTK.
+Tree-state dataclasses for container hierarchies, usable without Qt or VTK.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

@@ -1,8 +1,6 @@
 """
-Unified method and parameter registry for Mosaic operations.
-
-Defines parameters once; derives GUI settings dicts, REPL help,
-and display-name resolution from a single source of truth.
+Define each operation's methods and parameters once for the GUI, the REPL and
+display names.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

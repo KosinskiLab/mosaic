@@ -1,10 +1,6 @@
 """
-Implements geometric surface models for point cloud data. This includes
-parameteric as well as non-parametric triangular-mesh based approaches.
-
-Children of the underlying abstract Parametrization class, also define
-means for equidistant sampling and computation of normal vectors.
-Furthermore, there are amenable to native python pickling.
+Surface models fitted to point clouds, from parametric shapes to triangle
+meshes.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 

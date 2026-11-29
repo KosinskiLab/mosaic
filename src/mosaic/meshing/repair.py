@@ -1,14 +1,12 @@
 """
-Utilities for repair of triangular meshes.
-
-Hole filling and Leipa triangulation were adapted from
-https://github.com/kentechx/hole-filling and are distributed under
-MIT license. This origin is indicated as reference for the
-respective functions.
+Repair triangle meshes.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
+
+Hole filling and Liepa triangulation are adapted from
+https://github.com/kentechx/hole-filling, distributed under the MIT license.
 """
 
 from collections.abc import Sequence

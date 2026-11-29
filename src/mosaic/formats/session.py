@@ -1,14 +1,5 @@
 """
-Session file I/O: read, write, and inspect session metadata.
-
-File format (v1)::
-
-    [4 bytes : uint32 big-endian index length N]
-    [N bytes : UTF-8 JSON index]
-    [section bytes ...]
-
-The index maps section names to ``{"offset": int, "size": int, "encoding": str}``
-descriptors.  Readers seek directly to the section they need.
+Read, write and inspect session files.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
@@ -216,6 +207,13 @@ def write_session(
     state_bytes : bytes, optional
         Pickled state written verbatim. Exactly one of *state* and
         *state_bytes* is required.
+
+    Notes
+    -----
+    The file holds a 4-byte big-endian ``uint32`` index length N, then N
+    bytes of UTF-8 JSON index, then the section bytes. The index maps each
+    section name to ``{"offset": int, "size": int, "encoding": str}``, so
+    readers seek directly to the section they need.
     """
     if (state is None) == (state_bytes is None):
         raise ValueError("Pass exactly one of state and state_bytes.")

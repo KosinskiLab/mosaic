@@ -1,7 +1,5 @@
 """
-Central icon factory. All icons in the application should be created
-through this module as it enforces the palette convention and
-provides graceful fallbacks.
+Create every icon in the application.
 
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
