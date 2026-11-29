@@ -12,7 +12,13 @@ import numpy as np
 import vtk
 from vtkmodules.util import numpy_support
 
-__all__ = ["ConnectPreview", "boundary_edges", "connect_triangle", "snap_vertex"]
+__all__ = [
+    "ConnectIndex",
+    "ConnectPreview",
+    "boundary_edges",
+    "connect_triangle",
+    "snap_vertex",
+]
 
 
 def _directed_edges(faces: np.ndarray) -> np.ndarray:
@@ -38,9 +44,12 @@ def boundary_edges(faces: np.ndarray) -> np.ndarray:
     edges = _directed_edges(faces)
     if len(edges) == 0:
         return np.zeros((0, 2), dtype=np.int64)
-    edges = np.sort(edges, axis=1)
-    unique, counts = np.unique(edges, axis=0, return_counts=True)
-    return unique[counts == 1]
+    edges = np.sort(edges.astype(np.int64, copy=False), axis=1)
+    # Row-wise unique is an order of magnitude slower than on scalar keys.
+    n = int(edges.max()) + 1
+    keys, counts = np.unique(edges[:, 0] * n + edges[:, 1], return_counts=True)
+    keys = keys[counts == 1]
+    return np.stack([keys // n, keys % n], axis=1)
 
 
 def snap_vertex(
@@ -142,6 +151,102 @@ def connect_triangle(
     fa, fb, fc = (vertices[around[:, i]] for i in range(3))
     reference = np.cross(fb - fa, fc - fa).sum(axis=0)
     return tri[::-1].copy() if normal @ reference < 0 else tri
+
+
+class ConnectIndex:
+    """Per-mesh lookups that keep Connect's queries local on large meshes.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex coordinates, shape (N, 3).
+    faces : np.ndarray
+        Triangles, shape (M, 3).
+
+    Attributes
+    ----------
+    edges : np.ndarray
+        Boundary edges, shape (K, 2).
+    reach : float
+        Median edge length, the distance within which snapping prefers a
+        boundary vertex.
+    """
+
+    def __init__(self, vertices: np.ndarray, faces: np.ndarray):
+        self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+        self.edges = boundary_edges(self.faces)
+        directed = _directed_edges(self.faces)
+        lengths = np.linalg.norm(
+            vertices[directed[:, 0]] - vertices[directed[:, 1]], axis=1
+        )
+        self.reach = float(np.median(lengths)) if len(lengths) else 0.0
+
+        flat = self.faces.ravel()
+        order = np.argsort(flat, kind="stable")
+        self._faces_of = order // 3
+        self._offsets = np.searchsorted(flat[order], np.arange(len(vertices) + 1))
+
+    def around(self, ids: Sequence[int]) -> np.ndarray:
+        """Return the triangles that use any of the given vertices.
+
+        Parameters
+        ----------
+        ids : sequence of int
+            Vertex indices.
+
+        Returns
+        -------
+        np.ndarray
+            Sorted triangle indices.
+        """
+        start, stop = self._offsets[ids], self._offsets[np.asarray(ids) + 1]
+        return np.unique(
+            np.concatenate([self._faces_of[a:b] for a, b in zip(start, stop)])
+        )
+
+    def snap(
+        self, vertices: np.ndarray, face: int, point: np.ndarray, boundary: np.ndarray
+    ) -> int:
+        """Return what ``snap_vertex`` returns on the whole mesh with ``reach``.
+
+        Parameters
+        ----------
+        vertices : np.ndarray
+            Vertex coordinates, shape (N, 3).
+        face : int
+            Triangle under the cursor, -1 for none.
+        point : np.ndarray
+            Cursor position on the surface.
+        boundary : np.ndarray
+            Boolean mask over the vertices marking boundary vertices.
+
+        Returns
+        -------
+        int
+            Snapped vertex, -1 when there is no face.
+        """
+        if face < 0:
+            return -1
+        rows = np.concatenate([[face], self.around(self.faces[face])])
+        return snap_vertex(vertices, self.faces[rows], 0, point, boundary, self.reach)
+
+    def triangle(self, vertices: np.ndarray, picks: Sequence[int]) -> np.ndarray | None:
+        """Return what ``connect_triangle`` returns on the whole mesh.
+
+        Parameters
+        ----------
+        vertices : np.ndarray
+            Vertex coordinates, shape (N, 3).
+        picks : sequence of int
+            Three vertex indices.
+
+        Returns
+        -------
+        np.ndarray or None
+            Triangle row, or None when the triangle is refused.
+        """
+        picks = np.asarray(picks, dtype=np.int64)
+        return connect_triangle(vertices, self.faces[self.around(picks)], picks)
 
 
 class ConnectPreview:

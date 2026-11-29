@@ -268,7 +268,11 @@ class ViewportInteractor(QObject):
             if self._sculpt_hud is not None:
                 self._sculpt_hud.set_tool("view")
             mode = SculptMode(
-                self, self.models_pane, self._sculpt_hud, self._sculpt_controller
+                self,
+                self.models_pane,
+                self._sculpt_hud,
+                self._sculpt_controller,
+                status=self.status_message.emit,
             )
             self._interaction_mode = "sculpt"
             self._active_mode = mode

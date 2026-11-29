@@ -5,6 +5,8 @@ Copyright (c) 2024-2026 European Molecular Biology Laboratory
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
+import math
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import vtk
@@ -55,12 +57,14 @@ class SculptMode:
         models_pane: "DataContainerInteractor",
         sculpt_hud: "SculptPaletteHUD",
         controller: "SculptController",
+        status: Callable[[str], object] | None = None,
     ) -> None:
         self._viewport = viewport
         self._vtk_widget = viewport.vtk_widget
         self._models_pane = models_pane
         self._hud = sculpt_hud
         self.controller = controller
+        self._status = status
         self.style = None
         self.camera_style: vtk.vtkInteractorStyleTrackballCamera | None = None
         self.shortcut_filter = None
@@ -87,6 +91,7 @@ class SculptMode:
                 self._models_pane,
                 self.controller,
                 sculpt_hud=self._hud,
+                status=self._status,
             )
             # Cached so View tool can hand off to it (and back) without
             # re-creating either interactor each time.
@@ -257,12 +262,15 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         models_pane: "DataContainerInteractor",
         controller: "SculptController",
         sculpt_hud: "SculptPaletteHUD | None" = None,
+        status: Callable[[str], object] | None = None,
     ):
         super().__init__()
         self.vtk_widget = vtk_widget
         self.models_pane = models_pane
         self.controller = controller
         self.sculpt_hud = sculpt_hud
+        self.status = status
+        self._right_press: tuple[int, int] | None = None
         self.renderer = vtk_widget.GetRenderWindow().GetRenderers().GetFirstRenderer()
         self._bound_actor = None
         self._mesh_picker = vtk.vtkCellPicker()
@@ -281,12 +289,19 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         return None
 
     def _on_right_button_down(self, obj: vtk.vtkInteractorStyle, event: str):
-        self.FindPokedRenderer(*self._event_position())
+        self._right_press = self._event_position()
+        self.FindPokedRenderer(*self._right_press)
         self.StartRotate()
         return None
 
     def _on_right_button_up(self, obj: vtk.vtkInteractorStyle, event: str):
         self.EndRotate()
+        press, self._right_press = self._right_press, None
+        if press is None:
+            return None
+        x, y = self._event_position()
+        if math.hypot(x - press[0], y - press[1]) < 4:
+            self.controller.clear_connect_picks()
         return None
 
     def remove_selected(self) -> None:
@@ -353,6 +368,12 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         if self._is_view_mode():
             return None
         x, y = self._event_position()
+        if self.controller.connect_picks:
+            picked = self._pick_mesh_geometry_at(x, y)
+            if picked is not None and picked[0] is not self.controller._geometry:
+                if self.status is not None:
+                    self.status("Merge the meshes to connect them")
+                return None
         if not self._ensure_bound(x, y):
             return None
         self.controller.handle_event(EventKind.LMB_DOWN, x, y)
@@ -384,6 +405,9 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
             return None
         session = self.controller.session
         if session is not None and session.in_stroke:
+            return None
+        # Rebinding would drop the picks; the click hints at merging instead.
+        if self.controller.connect_picks:
             return None
         picked = self._pick_mesh_geometry_at(x, y)
         if picked is None:

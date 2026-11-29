@@ -52,6 +52,7 @@ def test_number_keys_dispatch_to_tools(hud_stub, controller):
         (Qt.Key.Key_2, "view"),
         (Qt.Key.Key_3, "smooth"),
         (Qt.Key.Key_4, "patch"),
+        (Qt.Key.Key_5, "connect"),
     ):
         consumed = f.eventFilter(None, _key(key))
         assert consumed is True

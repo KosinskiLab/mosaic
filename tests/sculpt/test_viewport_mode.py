@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import vtk
+from qtpy.QtCore import QObject
 
 from mosaic.sculpt.mode import SculptMode
 from mosaic.viewport import ViewportInteractor
@@ -10,6 +11,7 @@ from mosaic.widgets.status_indicator import ViewerModes
 def test_set_mode_sculpt_constructs_mode_and_activates():
     """set_mode(SCULPT) builds a SculptMode with the cached controller and HUD, then activates it."""
     vm = ViewportInteractor.__new__(ViewportInteractor)
+    QObject.__init__(vm)
     vm._interaction_mode = "view"
     vm._active_mode = None
     vm._prop_ids = None
@@ -28,6 +30,10 @@ def test_set_mode_sculpt_constructs_mode_and_activates():
     hud.set_tool.assert_called_with("view")
     MockMode.assert_called_once()
     instance.activate.assert_called_once()
+    messages = []
+    vm.status_message.connect(messages.append)
+    MockMode.call_args.kwargs["status"]("hint")
+    assert messages == ["hint"]
     assert vm._interaction_mode == "sculpt"
     assert vm._active_mode is instance
 

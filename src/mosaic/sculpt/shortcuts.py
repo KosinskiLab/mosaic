@@ -58,18 +58,31 @@ class SculptShortcutFilter(QObject):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         etype = event.type()
+        if etype == QEvent.Type.ShortcutOverride:
+            return self._on_shortcut_override(event)
         if etype == QEvent.Type.KeyPress:
             return self._on_key(event)
         if etype == QEvent.Type.Wheel:
             return self._on_wheel(event)
         return False
 
+    def _on_shortcut_override(self, event: QKeyEvent) -> bool:
+        # The gui-level Escape shortcut fires before any key press reaches this
+        # filter, unless the override is accepted here.
+        if event.key() != Qt.Key.Key_Escape:
+            return False
+        if not self._controller.clear_connect_picks():
+            return False
+        event.accept()
+        return True
+
     def _on_key(self, event: QKeyEvent) -> bool:
         key = event.key()
 
-        # Escape bubbles to the gui-level shortcut that requests viewing mode.
+        # Without Connect picks, Escape bubbles to the gui-level shortcut that
+        # requests viewing mode.
         if key == Qt.Key.Key_Escape:
-            return False
+            return self._controller.clear_connect_picks()
 
         tool: str | None = _TOOL_FOR_KEY.get(key)
         if tool is not None:

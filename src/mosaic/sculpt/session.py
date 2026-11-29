@@ -19,6 +19,7 @@ import igl
 import numpy as np
 from numpy.typing import DTypeLike
 
+from .connect import ConnectIndex
 from .tools import build_adjacency, compute_boundary_mask
 
 __all__ = [
@@ -66,6 +67,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("grab", "2", "2  Grab", (0.98, 0.75, 0.18)),
     ToolSpec("smooth", "3", "3  Smooth", (0.18, 0.62, 0.78)),
     ToolSpec("patch", "4", "4  Patch", (0.72, 0.32, 0.78)),
+    ToolSpec("connect", "5", "5  Connect", (0.32, 0.70, 0.40)),
 )
 
 # Plain viewing has no button or hotkey; pressing the active tool again returns to it.
@@ -82,7 +84,7 @@ def _opt_copy(arr: np.ndarray | None, dtype: DTypeLike) -> np.ndarray | None:
 class SculptTarget:
     """Working buffers for one mesh under sculpt."""
 
-    __slots__ = ("vs", "fs", "_adjacency", "_normals", "_boundary_mask")
+    __slots__ = ("vs", "fs", "_adjacency", "_normals", "_boundary_mask", "_connect")
 
     def __init__(self, vs: np.ndarray, fs: np.ndarray) -> None:
         self.vs = np.ascontiguousarray(vs, dtype=np.float64)
@@ -90,6 +92,7 @@ class SculptTarget:
         self._adjacency = None
         self._normals: np.ndarray | None = None
         self._boundary_mask: np.ndarray | None = None
+        self._connect: ConnectIndex | None = None
 
     @property
     def n(self) -> int:
@@ -118,6 +121,13 @@ class SculptTarget:
             self._boundary_mask = compute_boundary_mask(self.fs, self.n)
         return self._boundary_mask
 
+    @property
+    def connect_index(self) -> ConnectIndex:
+        """Lookups for the Connect tool, rebuilt after a topology change."""
+        if self._connect is None:
+            self._connect = ConnectIndex(self.vs, self.fs)
+        return self._connect
+
     def invalidate_normals(self) -> None:
         self._normals = None
 
@@ -128,6 +138,7 @@ class SculptTarget:
         self._adjacency = None
         self._normals = None
         self._boundary_mask = None
+        self._connect = None
 
 
 class SculptSession:

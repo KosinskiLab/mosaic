@@ -15,7 +15,7 @@ def palette(qtbot):
 def test_palette_constructs(palette):
     assert palette is not None
     assert not palette.isVisible()
-    for tool in ("erase", "grab", "smooth", "patch"):
+    for tool in ("erase", "grab", "smooth", "patch", "connect"):
         assert tool in palette._tool_buttons
         text = palette._tool_buttons[tool].text()
         assert tool.title() in text  # natural label

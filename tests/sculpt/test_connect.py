@@ -3,6 +3,7 @@ import numpy as np
 import vtk
 
 from mosaic.sculpt.connect import (
+    ConnectIndex,
     ConnectPreview,
     boundary_edges,
     connect_triangle,
@@ -108,3 +109,24 @@ def test_preview_shows_and_hides():
     assert actors[0].GetProperty().GetColor() == (1, 0, 0)
     preview.hide()
     assert renderer.GetActors().GetNumberOfItems() == 0
+
+
+def test_index_answers_like_the_whole_mesh():
+    vertices, faces = two_patches()
+    faces = np.vstack([faces, connect_triangle(vertices, faces, [6, 9, 7])])
+    mask = np.zeros(len(vertices), dtype=bool)
+    mask[np.unique(boundary_edges(faces))] = True
+    index = ConnectIndex(vertices, faces)
+    assert np.array_equal(index.edges, boundary_edges(faces))
+    assert index.reach == 1.0
+    rng = np.random.default_rng(0)
+    for face in range(len(faces)):
+        point = vertices[faces[face]].mean(axis=0) + rng.normal(0, 0.3, 3)
+        expected = snap_vertex(vertices, faces, face, point, mask, index.reach)
+        assert index.snap(vertices, face, point, mask) == expected
+    assert index.snap(vertices, -1, vertices[0], mask) == -1
+    for picks in rng.integers(0, len(vertices), size=(300, 3)):
+        expected = connect_triangle(vertices, faces, picks)
+        row = index.triangle(vertices, picks)
+        assert (row is None) == (expected is None)
+        assert row is None or np.array_equal(row, expected)

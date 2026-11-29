@@ -1,0 +1,236 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import numpy as np
+import pytest
+import vtk
+from qtpy.QtCore import QEvent, Qt
+from qtpy.QtGui import QAction, QKeyEvent, QKeySequence
+from qtpy.QtTest import QTest
+from qtpy.QtWidgets import QMainWindow, QWidget
+
+from mosaic.geometry import Geometry
+from mosaic.meshing.utils import to_open3d
+from mosaic.parametrization import TriangularMesh
+from mosaic.sculpt.connect import boundary_edges
+from mosaic.sculpt.controller import EventKind, MeshHit, SculptController
+from mosaic.sculpt.mode import SculptInteractorStyle
+from mosaic.sculpt.shortcuts import SculptShortcutFilter
+from mosaic.sculpt.tools import patch_touched_loops
+from mosaic.undo import STACK
+
+from .test_connect import grid, two_patches
+
+
+@pytest.fixture(autouse=True)
+def _clean_stack():
+    STACK.clear()
+    yield
+    STACK.clear()
+
+
+def _geometry(vertices, faces):
+    model = TriangularMesh(to_open3d(vertices, faces), repair=False)
+    return Geometry(points=model.vertices, model=model)
+
+
+def _connect(vertices=None, faces=None):
+    if vertices is None:
+        vertices, faces = two_patches()
+    geometry = _geometry(vertices, faces)
+    renderer = vtk.vtkRenderer()
+    controller = SculptController()
+    controller.attach_geometry(geometry)
+    controller.bind_renderer(renderer)
+    controller.bind_mesh_actor(vtk.vtkActor())
+    base = renderer.GetActors().GetNumberOfItems()
+    controller.set_tool("connect")
+    return controller, geometry, renderer, base
+
+
+def _aim(controller, vertex):
+    target = controller.session.target
+    face = int(np.flatnonzero((target.fs == vertex).any(axis=1))[0])
+    controller._pick = MagicMock(
+        return_value=MeshHit(
+            world_position=target.vs[vertex].copy(),
+            normal=np.array([0.0, 0.0, 1.0]),
+            face=face,
+        )
+    )
+    controller.handle_event(EventKind.MOUSE_MOVE, 5, 5)
+    return None
+
+
+def _click(controller, *vertices):
+    for vertex in vertices:
+        _aim(controller, vertex)
+        controller.handle_event(EventKind.LMB_DOWN, 5, 5)
+        controller.handle_event(EventKind.LMB_UP, 5, 5)
+    return None
+
+
+def _faces(controller):
+    return controller.session.target.fs.copy()
+
+
+def _key(key, kind=QEvent.Type.KeyPress):
+    return QKeyEvent(kind, int(key), Qt.KeyboardModifier.NoModifier)
+
+
+def _style(controller, status=None):
+    window = vtk.vtkRenderWindow()
+    window.SetSize(200, 200)
+    window.AddRenderer(controller._renderer)
+    widget = SimpleNamespace(GetRenderWindow=lambda: window)
+    style = SculptInteractorStyle(widget, Mock(), controller, status=status)
+    interactor = vtk.vtkGenericRenderWindowInteractor()
+    interactor.SetRenderWindow(window)
+    interactor.EnableRenderOff()
+    interactor.SetInteractorStyle(style)
+    style.SetDefaultRenderer(controller._renderer)
+    style._bound_actor = controller._mesh_actor
+    return interactor, style
+
+
+def test_three_clicks_add_one_triangle_as_one_undo_step():
+    controller, geometry, _, _ = _connect()
+    count = len(geometry.model.triangles)
+    _click(controller, 6, 9, 7)
+    assert len(geometry.model.triangles) == count + 1
+    assert set(geometry.model.triangles[-1].tolist()) == {6, 7, 9}
+    assert STACK.undo() is not None
+    assert STACK.undo() is None
+
+
+def test_a_fourth_click_continues_the_strip():
+    controller, geometry, _, _ = _connect()
+    count = len(geometry.model.triangles)
+    _click(controller, 6, 9, 7, 10)
+    faces = geometry.model.triangles
+    assert len(faces) == count + 2
+    assert set(faces[-1].tolist()) == {9, 7, 10}
+    assert {9, 7} <= set(faces[-2].tolist())
+
+
+def test_refused_triangle_changes_nothing():
+    controller, _, _, _ = _connect()
+    _click(controller, 6, 9, 7)
+    faces = _faces(controller)
+    picks = controller.connect_picks
+    _click(controller, 6)
+    assert np.array_equal(_faces(controller), faces)
+    assert controller.connect_picks == picks
+    assert STACK.undo() is not None
+    assert STACK.undo() is None
+
+
+def test_connect_then_patch_fills_the_merged_loop():
+    controller, _, _, _ = _connect()
+    _click(controller, 6, 9, 7, 10)
+    target = controller.session.target
+    loop = np.unique(boundary_edges(target.fs))
+    result = patch_touched_loops(target.vs, target.fs, loop)
+    assert result is not None
+    assert len(boundary_edges(result[1])) == 0
+
+
+def test_undo_clears_picks_and_restores_each_triangle():
+    controller, geometry, _, _ = _connect()
+    original = _faces(controller)
+    _click(controller, 6, 9, 7)
+    first = _faces(controller)
+    _click(controller, 10)
+    STACK.undo()
+    assert controller.connect_picks == ()
+    assert np.array_equal(_faces(controller), first)
+    STACK.undo()
+    assert np.array_equal(_faces(controller), original)
+    assert np.array_equal(geometry.model.triangles, original)
+
+
+def test_escape_clears_picks_first():
+    controller, _, _, _ = _connect()
+    shortcuts = SculptShortcutFilter(controller)
+    _click(controller, 6, 9)
+    assert shortcuts.eventFilter(None, _key(Qt.Key.Key_Escape)) is True
+    assert controller.connect_picks == ()
+    assert shortcuts.eventFilter(None, _key(Qt.Key.Key_Escape)) is False
+
+
+def test_escape_with_picks_does_not_reach_the_viewing_shortcut(qtbot):
+    controller, _, _, _ = _connect()
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    view = QWidget()
+    view.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    window.setCentralWidget(view)
+    fired = []
+    action = QAction(window)
+    action.setShortcut(QKeySequence(Qt.Key.Key_Escape))
+    action.triggered.connect(lambda: fired.append(True))
+    window.addAction(action)
+    shortcuts = SculptShortcutFilter(controller)
+    view.installEventFilter(shortcuts)
+    window.show()
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    view.setFocus()
+    _click(controller, 6)
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert controller.connect_picks == ()
+    assert fired == []
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert fired == [True]
+
+
+def test_right_click_without_drag_clears_picks():
+    controller, _, _, _ = _connect()
+    interactor, _ = _style(controller)
+    _click(controller, 6, 9)
+    interactor.SetEventInformation(100, 100, 0, 0)
+    interactor.InvokeEvent("RightButtonPressEvent")
+    interactor.SetEventInformation(140, 120, 0, 0)
+    interactor.InvokeEvent("MouseMoveEvent")
+    interactor.InvokeEvent("RightButtonReleaseEvent")
+    assert controller.connect_picks == (6, 9)
+    interactor.SetEventInformation(100, 100, 0, 0)
+    interactor.InvokeEvent("RightButtonPressEvent")
+    interactor.SetEventInformation(102, 101, 0, 0)
+    interactor.InvokeEvent("RightButtonReleaseEvent")
+    assert controller.connect_picks == ()
+
+
+def test_tool_change_clears_picks():
+    controller, _, renderer, base = _connect()
+    _click(controller, 6, 9)
+    assert renderer.GetActors().GetNumberOfItems() > base
+    controller.set_tool("smooth")
+    assert controller.connect_picks == ()
+    assert renderer.GetActors().GetNumberOfItems() == base
+
+
+def test_binding_another_mesh_clears_picks():
+    controller, _, renderer, base = _connect()
+    _click(controller, 6, 9)
+    controller.attach_geometry(_geometry(*grid(3)))
+    assert controller.connect_picks == ()
+    assert renderer.GetActors().GetNumberOfItems() == base
+
+
+def test_click_on_another_mesh_hints_and_keeps_the_binding():
+    controller, geometry, _, _ = _connect()
+    status = Mock()
+    interactor, style = _style(controller, status=status)
+    other = _geometry(*grid(3))
+    style._pick_mesh_geometry_at = Mock(return_value=(other, vtk.vtkActor()))
+    _click(controller, 6, 9)
+    faces = _faces(controller)
+    interactor.SetEventInformation(50, 50, 0, 0)
+    interactor.InvokeEvent("MouseMoveEvent")
+    interactor.InvokeEvent("LeftButtonPressEvent")
+    interactor.InvokeEvent("LeftButtonReleaseEvent")
+    status.assert_called_once()
+    assert controller._geometry is geometry
+    assert controller.connect_picks == (6, 9)
+    assert np.array_equal(_faces(controller), faces)
