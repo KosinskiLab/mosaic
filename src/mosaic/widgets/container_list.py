@@ -12,6 +12,7 @@ from qtpy.QtCore import (
     QObject,
     QPoint,
     QRect,
+    QSize,
     Qt,
     Signal,
 )
@@ -972,7 +973,7 @@ class MetadataItemDelegate(QStyledItemDelegate):
 
 
 class _SessionHeader(QWidget):
-    """Icon action bar for session management, sits below the session list."""
+    """Action bar for session management, sits below the session list."""
 
     _BTN_QSS = """
         QPushButton {{
@@ -1006,25 +1007,21 @@ class _SessionHeader(QWidget):
         lay.setContentsMargins(0, 2, 0, 4)
         lay.setSpacing(4)
 
-        self._add_btn = QPushButton()
+        self._add_btn = QPushButton(" Add")
         self._add_btn.setIcon(icon("ph.plus", role="muted"))
-        self._add_btn.setFixedSize(h, h)
+        self._add_btn.setFixedHeight(h)
         self._add_btn.setToolTip("Add session files")
         self._add_btn.clicked.connect(session_widget.add_sessions)
         lay.addWidget(self._add_btn)
-
-        self._reload_btn = QPushButton()
-        self._reload_btn.setIcon(icon("ph.arrow-counter-clockwise", role="muted"))
-        self._reload_btn.setFixedSize(h, h)
-        self._reload_btn.setToolTip("Reload current session")
-        self._reload_btn.clicked.connect(session_widget.reload_current)
-        lay.addWidget(self._reload_btn)
         lay.addStretch(1)
 
-        self._menu_btn = QPushButton()
-        self._menu_btn.setIcon(icon("ph.gear", role="muted"))
-        self._menu_btn.setFixedSize(h, h)
-        self._menu_btn.setToolTip("Session options")
+        self._menu_btn = QPushButton("All sessions")
+        self._menu_btn.setIcon(icon("ph.caret-up", role="muted"))
+        self._menu_btn.setIconSize(QSize(12, 12))
+        # Puts the caret after the label, as on the other buttons whose menu opens upward.
+        self._menu_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self._menu_btn.setFixedHeight(h)
+        self._menu_btn.setToolTip("Actions and options for every listed session")
         self._menu_btn.clicked.connect(self._show_menu)
         lay.addWidget(self._menu_btn)
 
@@ -1037,7 +1034,7 @@ class _SessionHeader(QWidget):
         link = menu.addAction("Link tomograms…")
         link.triggered.connect(self._session_widget.link_tomograms_requested)
 
-        add = menu.addAction("Add to sessions…")
+        add = menu.addAction("Add files…")
         add.triggered.connect(self._session_widget.add_to_sessions_requested)
         menu.addSeparator()
 
@@ -1053,7 +1050,7 @@ class _SessionHeader(QWidget):
         menu.addSeparator()
 
         clear = menu.addAction(
-            _icon_factory("ph.trash", role="muted"), "Clear all sessions"
+            _icon_factory("ph.trash", role="muted"), "Remove all from list"
         )
         clear.triggered.connect(
             lambda: self._session_widget.clear_sessions_with_prompt()
@@ -1082,17 +1079,16 @@ class _SessionHeader(QWidget):
             hover=Colors.BG_HOVER,
             pressed=Colors.BG_PRESSED,
         )
-        for btn in (self._add_btn, self._reload_btn, self._menu_btn):
+        for btn in (self._add_btn, self._menu_btn):
             btn.setStyleSheet(qss)
 
     def _on_theme_changed(self):
         self._apply_btn_style()
         from ..icons import icon
 
-        self._reload_btn.setIcon(icon("ph.arrow-counter-clockwise", role="muted"))
-        self._menu_btn.setIcon(icon("ph.gear", role="muted"))
         self._add_btn.setIcon(icon("ph.plus", role="muted"))
-        self._action("Clear all sessions").setIcon(icon("ph.trash", role="muted"))
+        self._menu_btn.setIcon(icon("ph.caret-up", role="muted"))
+        self._action("Remove all from list").setIcon(icon("ph.trash", role="muted"))
 
 
 def confirm_session_overwrite(parent: QWidget, source: str) -> bool:
@@ -1254,21 +1250,6 @@ class SessionListWidget(QWidget):
         if written != filepath:
             self.replace_paths({filepath: written})
         return True
-
-    def reload_current(self):
-        if self.current_index < 0:
-            return None
-
-        reply = MosaicMessageBox.question(
-            self,
-            "Discard Changes",
-            "Reload the current session and discard all unsaved changes?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            filepath = self.session_files[self.current_index]
-            self.load_requested.emit(filepath)
 
     def activate(self):
         if self._active:

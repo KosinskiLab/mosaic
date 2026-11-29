@@ -207,10 +207,10 @@ class TestSessionHeader:
         texts = [a.text() for a in actions if not a.isSeparator()]
         assert texts == [
             "Link tomograms…",
-            "Add to sessions…",
+            "Add files…",
             "Auto-save on switch",
             "Load tomogram on switch",
-            "Clear all sessions",
+            "Remove all from list",
         ]
         assert [a.isSeparator() for a in actions] == [
             False,
@@ -229,12 +229,13 @@ class TestSessionHeader:
         items = [layout.itemAt(i).widget() for i in range(layout.count())]
         widgets = [w for w in items if w is not None]
         header = widget._header
-        assert widgets == [header._add_btn, header._reload_btn, header._menu_btn]
-        assert header._add_btn.text() == ""
+        assert widgets == [header._add_btn, header._menu_btn]
+        assert header._add_btn.text().strip()
         assert not header._add_btn.icon().isNull()
-        assert header._add_btn.toolTip() == "Add session files"
-        assert layout.itemAt(2).spacerItem() is not None
-        assert not header._action("Clear all sessions").icon().isNull()
+        assert header._menu_btn.text().strip()
+        assert layout.itemAt(1).spacerItem() is not None
+        assert not header._action("Remove all from list").icon().isNull()
+        assert not hasattr(header, "_reload_btn")
 
     def test_autosave_action_toggles_flag(self, qapp):
         widget = SessionListWidget(cdata=Mock())
@@ -254,13 +255,20 @@ class TestSessionHeader:
         widget._header._action("Link tomograms…").trigger()
         handler.assert_called_once()
 
+    def test_add_files_action_emits(self, qapp):
+        widget = SessionListWidget(cdata=Mock())
+        handler = Mock()
+        widget.add_to_sessions_requested.connect(handler)
+        widget._header._action("Add files…").trigger()
+        handler.assert_called_once()
+
     def test_clear_action_calls_clear_with_prompt(self, qapp, monkeypatch):
         widget = SessionListWidget(cdata=Mock())
         called = []
         monkeypatch.setattr(
             widget, "clear_sessions_with_prompt", lambda: called.append(True)
         )
-        widget._header._action("Clear all sessions").trigger()
+        widget._header._action("Remove all from list").trigger()
         assert called == [True]
 
     def test_checkable_action_keeps_menu_open(self, qapp):
@@ -333,9 +341,9 @@ class TestSidebarSessionIntegration:
         sidebar.show()
         qapp.processEvents()
         header = session_widget._header
-        for button in (header._add_btn, header._reload_btn, header._menu_btn):
-            assert button.width() == button.height()
+        for button in (header._add_btn, header._menu_btn):
             assert header.rect().contains(button.geometry())
+            assert button.width() >= button.sizeHint().width()
         sidebar.close()
 
     def test_header_menu_is_opaque(self, qapp, app_stylesheet):
