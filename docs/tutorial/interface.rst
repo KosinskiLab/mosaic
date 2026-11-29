@@ -133,7 +133,7 @@ Shows the current interaction mode (e.g., Viewing, Selection, Drawing). The curs
 
 **Curve Drawing** — Press ``Shift+A`` to activate curve drawing mode. Click to place points along a curve path. Press ``Enter`` to save the curve as a new cluster.
 
-**Object Picking** — Press ``E`` to activate object picking mode. Click directly on objects to select them. Selected objects are highlighted in the Object Browser.
+**Object Picking** — Press ``Shift+E`` to activate object picking mode. Click directly on objects to select them. Selected objects are highlighted in the Object Browser.
 
 **Sculpt** — Press ``G`` to edit triangle meshes in the viewport. Strokes apply to the mesh under the cursor. Choose a tool with ``1`` to ``5``:
 
