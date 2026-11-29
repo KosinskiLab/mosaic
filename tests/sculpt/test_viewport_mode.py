@@ -34,6 +34,9 @@ def test_set_mode_sculpt_constructs_mode_and_activates():
     vm.status_message.connect(messages.append)
     MockMode.call_args.kwargs["status"]("hint")
     assert messages == ["hint"]
+    MockMode.call_args.kwargs["deselect"]()
+    for pane in vm.panes:
+        pane.deselect.assert_called_once()
     assert vm._interaction_mode == "sculpt"
     assert vm._active_mode is instance
 

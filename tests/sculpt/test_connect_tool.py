@@ -79,12 +79,14 @@ def _key(key, kind=QEvent.Type.KeyPress):
     return QKeyEvent(kind, int(key), Qt.KeyboardModifier.NoModifier)
 
 
-def _style(controller, status=None):
+def _style(controller, status=None, deselect=None):
     window = vtk.vtkRenderWindow()
     window.SetSize(200, 200)
     window.AddRenderer(controller._renderer)
     widget = SimpleNamespace(GetRenderWindow=lambda: window)
-    style = SculptInteractorStyle(widget, Mock(), controller, status=status)
+    style = SculptInteractorStyle(
+        widget, Mock(), controller, status=status, deselect=deselect
+    )
     interactor = vtk.vtkGenericRenderWindowInteractor()
     interactor.SetRenderWindow(window)
     interactor.EnableRenderOff()
@@ -400,3 +402,34 @@ def test_brackets_leave_the_radius_alone_in_connect():
     controller.set_tool("erase")
     controller.handle_hotkey("[")
     assert controller.brush.radius < radius
+
+
+def _right_click(interactor, drag=0):
+    interactor.SetEventInformation(100, 100, 0, 0)
+    interactor.InvokeEvent("RightButtonPressEvent")
+    interactor.SetEventInformation(100 + drag, 100, 0, 0)
+    interactor.InvokeEvent("MouseMoveEvent")
+    interactor.InvokeEvent("RightButtonReleaseEvent")
+    return None
+
+
+def test_right_click_deselects_without_picks():
+    controller, _, _, _ = _connect()
+    deselect = Mock()
+    interactor, _ = _style(controller, deselect=deselect)
+    _right_click(interactor, drag=40)
+    deselect.assert_not_called()
+    _right_click(interactor)
+    deselect.assert_called_once()
+
+
+def test_right_click_clears_picks_before_deselecting():
+    controller, _, _, _ = _connect()
+    deselect = Mock()
+    interactor, _ = _style(controller, deselect=deselect)
+    _click(controller, 6, 9)
+    _right_click(interactor)
+    assert controller.connect_picks == ()
+    deselect.assert_not_called()
+    _right_click(interactor)
+    deselect.assert_called_once()

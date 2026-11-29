@@ -208,6 +208,12 @@ class ViewportInteractor(QObject):
         idx = self.panes.index(self.current_target)
         return self.set_target(self.panes[(idx + 1) % len(self.panes)])
 
+    def deselect(self) -> None:
+        """Clear the selection in every pane."""
+        for pane in self.panes:
+            pane.deselect()
+        return None
+
     def set_mode(self, viewer_mode: "ViewerModes") -> None:
         """Dispatch entry for interaction modes."""
         from mosaic.widgets.status_indicator import ViewerModes
@@ -273,6 +279,7 @@ class ViewportInteractor(QObject):
                 self._sculpt_hud,
                 self._sculpt_controller,
                 status=self.status_message.emit,
+                deselect=self.deselect,
             )
             self._interaction_mode = "sculpt"
             self._active_mode = mode

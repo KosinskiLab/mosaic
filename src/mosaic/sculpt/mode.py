@@ -59,6 +59,7 @@ class SculptMode:
         sculpt_hud: "SculptPaletteHUD",
         controller: "SculptController",
         status: Callable[[str], object] | None = None,
+        deselect: Callable[[], object] | None = None,
     ) -> None:
         self._viewport = viewport
         self._vtk_widget = viewport.vtk_widget
@@ -66,6 +67,7 @@ class SculptMode:
         self._hud = sculpt_hud
         self.controller = controller
         self._status = status
+        self._deselect = deselect
         self.style = None
         self.camera_style: vtk.vtkInteractorStyleTrackballCamera | None = None
         self.shortcut_filter = None
@@ -94,6 +96,7 @@ class SculptMode:
                 self.controller,
                 sculpt_hud=self._hud,
                 status=self._status,
+                deselect=self._deselect,
             )
             # Cached so View tool can hand off to it (and back) without
             # re-creating either interactor each time.
@@ -266,6 +269,7 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         controller: "SculptController",
         sculpt_hud: "SculptPaletteHUD | None" = None,
         status: Callable[[str], object] | None = None,
+        deselect: Callable[[], object] | None = None,
     ):
         super().__init__()
         self.vtk_widget = vtk_widget
@@ -273,6 +277,7 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         self.controller = controller
         self.sculpt_hud = sculpt_hud
         self.status = status
+        self.deselect = deselect
         self._right_press: tuple[int, int] | None = None
         self.renderer = vtk_widget.GetRenderWindow().GetRenderers().GetFirstRenderer()
         self._bound_actor = None
@@ -303,8 +308,10 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         if press is None:
             return None
         x, y = self._event_position()
-        if math.hypot(x - press[0], y - press[1]) < 4:
-            self.controller.clear_connect_picks()
+        if math.hypot(x - press[0], y - press[1]) >= 4:
+            return None
+        if not self.controller.clear_connect_picks() and self.deselect is not None:
+            self.deselect()
         return None
 
     def remove_selected(self) -> None:
