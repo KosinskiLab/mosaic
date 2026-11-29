@@ -137,3 +137,44 @@ def test_invalid_manual_fields_never_break_options_and_disable_add(dialog):
     assert not add.isEnabled()
     dialog.import_mode._select(0)
     assert add.isEnabled()
+
+
+def shown(dialog):
+    return {
+        dialog._rows[i]: dialog.files_button(i).chosen()
+        for i in range(len(dialog._rows))
+        if dialog.files_button(i).chosen()
+    }
+
+
+def test_plan_follows_the_key(dialog, dataset):
+    sessions, _ = dataset
+    dialog.set_key("TS3")
+    assert dialog.plan() == shown(dialog)
+    assert names(dialog.plan()[sessions["TS3"]]) == ["TS3_ha.star", "TS3_na.star"]
+    assert sessions["TS2"] not in dialog.plan()
+
+
+def test_chosen_files_survive_a_key_change(dialog, dataset, monkeypatch):
+    sessions, files = dataset
+    extra = files / "other.star"
+    extra.write_bytes(b"")
+    monkeypatch.setattr(
+        "mosaic.dialogs.add_to_sessions.QFileDialog.getOpenFileNames",
+        lambda *a, **k: ([str(extra)], ""),
+    )
+    row = row_of(dialog, sessions["TS2"])
+    action_named(dialog.files_button(row).menu(), "Choose files…").trigger()
+    assert str(extra) in dialog.plan()[sessions["TS2"]]
+    dialog.set_key("TS3")
+    assert dialog.plan()[sessions["TS2"]] == [str(extra)]
+    assert dialog.plan() == shown(dialog)
+
+
+@pytest.mark.parametrize("text", ["0", "-5"])
+def test_sampling_rate_must_be_positive(dialog, text):
+    dialog.import_mode._select(1)
+    dialog.overrides["Sampling rate"].setText(text)
+    assert not dialog.footer.accept_button.isEnabled()
+    rate = dialog.options()["sampling_rate"]
+    assert rate is None or rate > 0

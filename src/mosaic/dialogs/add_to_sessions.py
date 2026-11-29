@@ -273,7 +273,7 @@ class AddToSessionsDialog(LinkTomogramsDialog):
     """
 
     def __init__(self, session_paths: list[str], parent: QWidget | None = None):
-        self._candidates, self._chosen = {}, {}
+        self._candidates, self._chosen, self._added = {}, {}, {}
         super().__init__(session_paths, parent)
         self.setWindowTitle("Add to Sessions")
         self.resize(760, 640)
@@ -360,7 +360,8 @@ class AddToSessionsDialog(LinkTomogramsDialog):
                 values.append(get_widget_value(field))
             except ValueError:
                 values.append(None)
-        return values[0], values[1]
+        rate = values[0] if values[0] is not None and values[0] > 0 else None
+        return rate, values[1]
 
     def _on_mode(self, text: str) -> None:
         self.manual.setVisible(text == "Manual")
@@ -380,7 +381,7 @@ class AddToSessionsDialog(LinkTomogramsDialog):
         self._order = None
         folder, recursive = scan
         self._tomograms = scan_files(folder, recursive) if folder else []
-        self._chosen = {}
+        self._chosen, self._added = {}, {}
         if self.key_input.isModified():
             return self._rematch()
         return self._detect()
@@ -410,9 +411,13 @@ class AddToSessionsDialog(LinkTomogramsDialog):
         except re.error as e:
             return self._set_caption(f"Invalid pattern: {e}", Colors.ERROR)
 
-        self._candidates = {m.session: list(m.candidates) for m in matches}
-        for session, files in self._candidates.items():
-            self._chosen.setdefault(session, list(files))
+        self._candidates = {
+            m.session: list(m.candidates)
+            + [p for p in self._added.get(m.session, []) if p not in m.candidates]
+            for m in matches
+        }
+        # Files picked by hand outlive a rematch; everything else is retaken.
+        self._chosen = {s: list(f) for s, f in self._candidates.items()}
         self._rows = sorted(self._sessions, key=natural_sort_key)
 
         example = next((s for s in self._rows if self._candidates[s]), None)
@@ -446,6 +451,8 @@ class AddToSessionsDialog(LinkTomogramsDialog):
         session = button.property("session")
         if added:
             candidates, chosen = self._candidates[session], self._chosen[session]
+            known = self._added.setdefault(session, [])
+            known += [p for p in added if p not in known]
             candidates += [p for p in added if p not in candidates]
             chosen += [p for p in added if p not in chosen]
             button.set_files(candidates, chosen)
