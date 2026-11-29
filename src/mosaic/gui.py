@@ -1391,6 +1391,7 @@ class App(QMainWindow):
             _add_to_sessions,
             _AddResult,
             _colliding_targets,
+            _save_target,
         )
         from .parallel import submit_io_task
 
@@ -1406,78 +1407,32 @@ class App(QMainWindow):
         if not plan:
             return None
 
-        options = dialog.options()
         errors = _colliding_targets(list(plan))
-        pending = {s: f for s, f in plan.items() if s not in errors}
-        done = []
         current = self._current_session_path
-        if current in pending:
-            error = self._import_into_current(pending.pop(current), options)
-            if error is None:
-                done.append(current)
-            else:
-                errors[current] = error
+        if current in plan and current not in errors:
+            try:
+                _save_target(current)
+                self._save_current_session()
+                # Saving writes a .pickle session as .mosaic; import into that.
+                plan[self._current_session_path] = plan.pop(current)
+            except Exception as exc:
+                errors[current] = f"saving failed: {exc}"
+        pending = {s: f for s, f in plan.items() if s not in errors}
 
         def finish(result: "_AddResult"):
-            return self._apply_add_result(
-                widget, plan, result, done=done, errors=errors
-            )
-
-        if not pending:
-            return finish(_AddResult({}, {}, {}))
+            return self._apply_add_result(widget, plan, result, errors=errors)
 
         self._lock_sessions(widget, list(pending))
         try:
             submit_io_task(
-                "Add to sessions", _add_to_sessions, finish, pending, **options
+                "Add to sessions",
+                _add_to_sessions,
+                finish,
+                pending,
+                **dialog.options(),
             )
         except Exception as exc:
             return finish(_AddResult({}, {}, {s: str(exc) for s in pending}))
-        return None
-
-    def _import_into_current(self, files: list[str], options: dict):
-        """Import *files* into the open session and save it, returning an error or None."""
-        from .dialogs.add_to_sessions import _imported_from
-        from .formats.session import session_save_path
-
-        path = self._current_session_path
-        target = session_save_path(path)
-        if target != path and os.path.exists(target):
-            return f"{target} already exists"
-
-        cdata = self.cdata
-        interactors = (cdata.data, cdata.models)
-        scale = options["sampling_rate"]
-        before = [len(i.container.data) for i in interactors]
-        sources = {os.path.realpath(f) for f in files}
-        stale = [
-            [g for g in i.container.data if _imported_from(g, sources)]
-            for i in interactors
-        ]
-
-        try:
-            for filepath in files:
-                cdata.open_file(
-                    filepath,
-                    offset=options["offset"],
-                    scale=scale,
-                    sampling_rate=scale,
-                )
-        except Exception as exc:
-            for interactor, n in zip(interactors, before):
-                interactor.remove(list(interactor.container.data[n:]))
-            return str(exc)
-
-        try:
-            if options["replace"]:
-                for interactor, old in zip(interactors, stale):
-                    interactor.remove(old)
-            for interactor in interactors:
-                interactor.data_changed.emit()
-            cdata.viewport.render()
-            self._save_current_session()
-        except Exception as exc:
-            return f"saving failed: {exc}"
         return None
 
     def _apply_add_result(
@@ -1485,17 +1440,19 @@ class App(QMainWindow):
         widget: "SessionListWidget",
         plan: dict[str, list[str]],
         result: "_AddResult",
-        done: list[str] = (),
         errors: dict[str, str] | None = None,
     ):
-        """Unlock the session list, apply the written paths and report the run."""
+        """Unlock the session list, reload the open session and report the run."""
         from .dialogs.add_to_sessions import _add_totals
 
+        current = self._current_session_path
         self._unlock_sessions(widget)
         widget.replace_paths(result.paths)
+        if current in result.paths:
+            self._load_session(result.paths[current])
 
         errors = {**(errors or {}), **result.errors}
-        files, sessions = _add_totals(plan, [*done, *result.paths])
+        files, sessions = _add_totals(plan, list(result.paths))
         message = (
             f"Added {files} file{'' if files == 1 else 's'} "
             f"to {sessions} session{'' if sessions == 1 else 's'}"
@@ -1904,6 +1861,12 @@ class App(QMainWindow):
     def _save_current_session(self):
         """Write the open session to its path and update the session list."""
         path = self._current_session_path
+        if os.path.realpath(path) in self._locked_sessions:
+            self.status_indicator.show_task(
+                "Session is being written, try again when it finishes", warning=True
+            )
+            return None
+
         written = self.cdata.to_file(path)
         self._current_session_path = written
         widget = getattr(self, "_session_list_widget", None)

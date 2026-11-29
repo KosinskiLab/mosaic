@@ -35,6 +35,7 @@ def test_open_session_link_kept_when_write_failed():
 def _save(path, widget):
     fake = SimpleNamespace(
         _current_session_path=path,
+        _locked_sessions=set(),
         cdata=SimpleNamespace(to_file=Mock(side_effect=session_save_path)),
         _on_session_path_changed=Mock(),
     )

@@ -77,6 +77,30 @@ def _imported_from(geometry: Geometry, sources: set[str]) -> bool:
     return meta.get("source") in sources and meta.get("source_uuid") == geometry.uuid
 
 
+def _save_target(session_path: str) -> str:
+    """Return the path *session_path* saves to, refusing one another file holds.
+
+    Parameters
+    ----------
+    session_path : str
+        Session file to save.
+
+    Returns
+    -------
+    str
+        Path the session is written to.
+
+    Raises
+    ------
+    FileExistsError
+        If the session is saved under another path that already exists.
+    """
+    target = session_save_path(session_path)
+    if target != session_path and os.path.exists(target):
+        raise FileExistsError(f"{target} already exists")
+    return target
+
+
 def _add_to_session(
     session_path: str,
     files: list[str],
@@ -111,10 +135,7 @@ def _add_to_session(
     FileExistsError
         If the session is saved under another path that already exists.
     """
-    target = session_save_path(session_path)
-    if target != session_path and os.path.exists(target):
-        raise FileExistsError(f"{target} already exists")
-
+    _save_target(session_path)
     session = Session(quiet=True)
     session.load_session(session_path)
 

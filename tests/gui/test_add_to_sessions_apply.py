@@ -1,16 +1,24 @@
-import os
 from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
-from uuid import uuid4
 
 from mosaic.dialogs.add_to_sessions import _add_totals, _AddResult
+from mosaic.formats.session import session_save_path
 from mosaic.formats.tomogram_matching import LinkWriteResult
 from mosaic.gui import App
 
 
 def _app(**attrs):
-    fake = SimpleNamespace(_locked_sessions=set(), status_indicator=MagicMock())
-    for name in ("_lock_sessions", "_unlock_sessions", "_sessions_busy"):
+    fake = SimpleNamespace(
+        _current_session_path=None,
+        _locked_sessions=set(),
+        status_indicator=MagicMock(),
+    )
+    for name in (
+        "_lock_sessions",
+        "_unlock_sessions",
+        "_sessions_busy",
+        "_save_current_session",
+    ):
         setattr(fake, name, MethodType(getattr(App, name), fake))
     vars(fake).update(attrs)
     return fake
@@ -47,8 +55,8 @@ def test_totals_count_planned_files_of_finished_sessions():
     assert _add_totals(plan, []) == (0, 0)
 
 
-def _open(current, plan, options=None, live_error=None, bind=False, fake=None):
-    options = options or {"sampling_rate": 8.0, "offset": 0.0, "replace": False}
+def _open(current, plan, save_error=None, bind=False, fake=None):
+    options = {"sampling_rate": 8.0, "offset": 0.0, "replace": False}
     dialog = MagicMock()
     dialog.exec.return_value = True
     dialog.plan.return_value = dict(plan)
@@ -56,9 +64,11 @@ def _open(current, plan, options=None, live_error=None, bind=False, fake=None):
     fake = fake or _app(
         _current_session_path=current,
         _session_list_widget=MagicMock(),
-        _import_into_current=Mock(return_value=live_error),
         _apply_add_result=Mock(),
-        cdata=SimpleNamespace(to_file=Mock()),
+        _load_session=Mock(),
+        cdata=SimpleNamespace(
+            to_file=Mock(side_effect=save_error or session_save_path)
+        ),
     )
     if bind:
         _bind_apply(fake)
@@ -75,46 +85,95 @@ def _open(current, plan, options=None, live_error=None, bind=False, fake=None):
 def test_current_session_untouched_when_not_in_plan():
     for current in (None, "other.mosaic"):
         fake, submit = _open(current, {"a.mosaic": ["x.star"]})
-        fake._import_into_current.assert_not_called()
         fake.cdata.to_file.assert_not_called()
         submit.assert_called_once()
 
 
 def test_empty_plan_does_nothing():
     fake, submit = _open("a.mosaic", {})
-    fake._import_into_current.assert_not_called()
+    fake.cdata.to_file.assert_not_called()
     submit.assert_not_called()
 
 
-def test_current_session_is_imported_live_and_saved():
-    options = {"sampling_rate": 8.0, "offset": 0.0, "replace": False}
-    fake, submit = _open(
-        "a.mosaic", {"a.mosaic": ["x.star"], "b.mosaic": ["y.star"]}, options
+def test_open_session_is_saved_unlocked_then_submitted_and_reloaded():
+    plan = {"a.mosaic": ["x.star"], "b.mosaic": ["y.star"]}
+    locked_at_save = []
+    fake = _app(
+        _current_session_path="a.mosaic",
+        _session_list_widget=MagicMock(),
+        _load_session=Mock(),
+        cdata=SimpleNamespace(to_file=Mock()),
     )
-    fake._import_into_current.assert_called_once_with(["x.star"], options)
-    assert submit.call_args.args[3] == {"b.mosaic": ["y.star"]}
-    assert submit.call_args.kwargs == options
+
+    def to_file(path):
+        locked_at_save.append(set(fake._locked_sessions))
+        return path
+
+    fake.cdata.to_file.side_effect = to_file
+    fake, submit = _open("a.mosaic", plan, bind=True, fake=fake)
+    fake.cdata.to_file.assert_called_once_with("a.mosaic")
+    assert locked_at_save == [set()]
+    assert submit.call_args.args[3] == plan
+    submit.call_args.args[2](_AddResult(dict(zip(plan, plan)), {}, {}))
+    fake._load_session.assert_called_once_with("a.mosaic")
 
 
-def test_only_current_session_submits_no_task():
-    fake, submit = _open("a.mosaic", {"a.mosaic": ["x.star"]})
-    fake._import_into_current.assert_called_once()
-    submit.assert_not_called()
-
-
-def test_a_run_of_only_the_open_session_is_reported():
-    fake, _ = _open("a.mosaic", {"a.mosaic": ["x.star"]}, bind=True)
-    assert _warned(fake) is False
-    fake, _ = _open("a.mosaic", {"a.mosaic": ["x.star"]}, live_error="bad", bind=True)
+def test_open_session_is_not_reloaded_when_it_failed():
+    plan = {"a.mosaic": ["x.star"], "b.mosaic": ["y.star"]}
+    fake, submit = _open("a.mosaic", plan, bind=True)
+    submit.call_args.args[2](
+        _AddResult({"b.mosaic": "b.mosaic"}, {}, {"a.mosaic": "x"})
+    )
+    fake._load_session.assert_not_called()
     assert _warned(fake) is True
 
 
-def test_the_live_result_joins_the_background_result():
-    fake, submit = _open("a.mosaic", {"a.mosaic": ["x.star"], "b.mosaic": ["y.star"]})
-    submit.call_args.args[2](_AddResult({"b.mosaic": "b.mosaic"}, {}, {}))
-    kwargs = fake._apply_add_result.call_args.kwargs
-    assert kwargs["done"] == ["a.mosaic"]
-    assert kwargs["errors"] == {}
+def test_legacy_open_session_is_submitted_and_reloaded_under_its_new_path(tmp_path):
+    old, new = str(tmp_path / "a.pickle"), str(tmp_path / "a.mosaic")
+    fake, submit = _open(old, {old: ["x.star"]}, bind=True)
+    assert submit.call_args.args[3] == {new: ["x.star"]}
+    submit.call_args.args[2](_AddResult({new: new}, {new: 1}, {}))
+    fake._load_session.assert_called_once_with(new)
+
+
+def test_reload_follows_a_written_path_of_the_open_session():
+    fake = _app(_current_session_path="a.pickle", _load_session=Mock())
+    result = _AddResult({"a.pickle": "a.mosaic"}, {"a.mosaic": 1}, {})
+    App._apply_add_result(fake, MagicMock(), {"a.pickle": ["x.star"]}, result)
+    fake._load_session.assert_called_once_with("a.mosaic")
+
+
+def test_save_of_the_open_session_is_refused_while_it_is_locked(tmp_path):
+    path = str(tmp_path / "a.mosaic")
+    fake = _app(
+        _current_session_path=path,
+        _session_list_widget=MagicMock(),
+        cdata=SimpleNamespace(to_file=Mock()),
+    )
+    fake._lock_sessions(fake._session_list_widget, [path])
+    assert App._save_current_session(fake) is None
+    fake.cdata.to_file.assert_not_called()
+    fake._session_list_widget.mark_saved.assert_not_called()
+    assert _warned(fake) is True
+
+
+def test_failed_save_of_the_open_session_still_submits_the_rest():
+    plan = {"a.mosaic": ["x.star"], "b.mosaic": ["y.star"]}
+    fake, submit = _open("a.mosaic", plan, save_error=OSError("full"), bind=True)
+    assert submit.call_args.args[3] == {"b.mosaic": ["y.star"]}
+    submit.call_args.args[2](_AddResult({"b.mosaic": "b.mosaic"}, {"b.mosaic": 1}, {}))
+    fake._load_session.assert_not_called()
+    assert _warned(fake) is True
+
+
+def test_open_session_with_a_taken_save_target_is_left_alone(tmp_path):
+    (tmp_path / "x.mosaic").write_bytes(b"")
+    legacy, other = str(tmp_path / "x.pickle"), str(tmp_path / "b.mosaic")
+    fake, submit = _open(legacy, {legacy: ["y.star"], other: ["z.star"]}, bind=True)
+    fake.cdata.to_file.assert_not_called()
+    assert submit.call_args.args[3] == {other: ["z.star"]}
+    submit.call_args.args[2](_AddResult({other: other}, {other: 1}, {}))
+    assert _warned(fake) is True
 
 
 def test_colliding_save_targets_are_refused(tmp_path):
@@ -124,109 +183,10 @@ def test_colliding_save_targets_are_refused(tmp_path):
     plan = {legacy: ["y.star"], mosaic: ["y.star"], other: ["y.star"]}
     for current in (None, legacy):
         fake, submit = _open(current, plan, bind=True)
-        fake._import_into_current.assert_not_called()
+        fake.cdata.to_file.assert_not_called()
         assert submit.call_args.args[3] == {other: ["y.star"]}
         submit.call_args.args[2](_AddResult({other: other}, {other: 1}, {}))
         assert _warned(fake) is True
-
-
-def _geometry(source, imported=True):
-    uuid = str(uuid4())
-    origin = uuid if imported else str(uuid4())
-    return SimpleNamespace(uuid=uuid, _meta={"source": source, "source_uuid": origin})
-
-
-def _live(files, replace=False, stale=(), fail_on=None, path="a.mosaic", models=()):
-    cdata = SimpleNamespace(
-        open_file=Mock(),
-        to_file=Mock(return_value="a.mosaic"),
-        data=MagicMock(),
-        models=MagicMock(),
-        viewport=MagicMock(),
-    )
-    for interactor, geometries in ((cdata.data, stale), (cdata.models, models)):
-        interactor.container.data = [
-            _geometry(g) if isinstance(g, str) else g for g in geometries
-        ]
-
-        def remove(gs, container=interactor.container):
-            container.data[:] = [
-                g for g in container.data if not any(g is x for x in gs)
-            ]
-
-        interactor.remove.side_effect = remove
-
-    def open_file(path, **kwargs):
-        if path == fail_on:
-            raise ValueError("bad")
-        cdata.data.container.data.append(_geometry(path))
-
-    cdata.open_file.side_effect = open_file
-    fake = SimpleNamespace(
-        _current_session_path=path,
-        _session_list_widget=MagicMock(),
-        cdata=cdata,
-    )
-    fake._save_current_session = Mock()
-    fake.status_indicator = MagicMock()
-    options = {"sampling_rate": 8.0, "offset": 1.0, "replace": replace}
-    fake.error = App._import_into_current(fake, files, options)
-    return fake
-
-
-def test_import_into_current_opens_each_file_and_saves_once():
-    fake = _live(["x.star", "y.star"])
-    calls = fake.cdata.open_file.call_args_list
-    assert [c.args[0] for c in calls] == ["x.star", "y.star"]
-    assert all(c.kwargs["scale"] == 8.0 for c in calls)
-    assert all(c.kwargs["sampling_rate"] == 8.0 for c in calls)
-    fake._save_current_session.assert_called_once_with()
-    assert fake.error is None
-
-
-def test_open_session_with_a_taken_save_target_is_left_alone(tmp_path):
-    (tmp_path / "x.mosaic").write_bytes(b"")
-    fake = _live(["y.star"], path=str(tmp_path / "x.pickle"))
-    fake.cdata.open_file.assert_not_called()
-    fake._save_current_session.assert_not_called()
-    assert fake.error is not None
-
-
-def test_replace_removes_only_the_imports_of_those_sources(tmp_path):
-    src = tmp_path / "x.star"
-    src.write_text("")
-    real = os.path.realpath(src)
-    data = [_geometry(real), _geometry(real, imported=False), _geometry("other")]
-    models = [_geometry(real), _geometry(real, imported=False)]
-    fake = _live([str(src)], replace=True, stale=data, models=models)
-    assert fake.cdata.data.remove.call_args.args[0] == [data[0]]
-    assert fake.cdata.models.remove.call_args.args[0] == [models[0]]
-    assert fake.cdata.models.container.data == [models[1]]
-
-
-def test_failed_live_import_restores_the_session():
-    fake = _live(["x.star", "y.star"], stale=["old"], fail_on="y.star")
-    sources = [g._meta["source"] for g in fake.cdata.data.container.data]
-    assert sources == ["old"]
-    fake._save_current_session.assert_not_called()
-    assert fake.error is not None
-
-
-def test_failed_live_import_keeps_replaced_objects(tmp_path):
-    src = tmp_path / "x.star"
-    src.write_text("")
-    real = os.path.realpath(src)
-    fake = _live([str(src), "y.star"], replace=True, stale=[real], fail_on="y.star")
-    sources = [g._meta["source"] for g in fake.cdata.data.container.data]
-    assert sources == [real]
-
-
-def test_failed_live_import_still_submits_the_rest():
-    plan = {"a.mosaic": ["x.star"], "b.mosaic": ["y.star"]}
-    fake, submit = _open("a.mosaic", plan, live_error="bad", bind=True)
-    assert submit.call_args.args[3] == {"b.mosaic": ["y.star"]}
-    submit.call_args.args[2](_AddResult({"b.mosaic": "b.mosaic"}, {"b.mosaic": 1}, {}))
-    assert _warned(fake) is True
 
 
 def test_session_list_locked_while_the_task_runs():
