@@ -126,6 +126,18 @@ def _nonmanifold_edges(faces: np.ndarray) -> bool:
     return bool((np.unique(keys, return_counts=True)[1] > 2).any())
 
 
+def _pillows(faces: np.ndarray) -> np.ndarray:
+    """Mask the faces that share all three vertices with another face."""
+    corners = np.sort(faces, axis=1)
+    order = np.lexsort(corners.T[::-1])
+    corners = corners[order]
+    same = (corners[1:] == corners[:-1]).all(axis=1)
+    pillow = np.zeros(len(faces), dtype=bool)
+    pillow[order[1:][same]] = True
+    pillow[order[:-1][same]] = True
+    return pillow
+
+
 def remesh(
     mesh: "open3d.geometry.TriangleMesh",
     target_edge_length: float | None = None,
@@ -161,6 +173,9 @@ def remesh(
         raise ValueError(
             "Input mesh is not consistently oriented or has a non-manifold vertex"
         )
+    if _pillows(f).any():
+        # Two faces over one triangle segfault remesh_botsch too.
+        raise ValueError("Input mesh has two faces over the same triangle")
 
     if target_edge_length is not None and target_edge_length <= 0:
         target_edge_length = None

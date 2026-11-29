@@ -882,6 +882,9 @@ class TriangularMesh(Parametrization):
                 self.mesh.remove_non_manifold_edges()
             self.mesh.remove_degenerate_triangles()
             self.mesh.remove_duplicated_triangles()
+            pillow = meshing.utils._pillows(np.asarray(self.mesh.triangles))
+            if pillow.any():
+                self.mesh.remove_triangles_by_mask(pillow)
             self.mesh.remove_unreferenced_vertices()
             self.mesh.remove_duplicated_vertices()
         self._orient()

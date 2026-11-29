@@ -164,3 +164,15 @@ def test_fin_is_still_removed_and_a_flipped_face_turned():
     )
     assert np.unique(edges, axis=0, return_counts=True)[1].max() <= 2
     assert _orientation_conflicts(faces) == 0
+
+
+def test_pillow_is_removed_and_the_rest_kept():
+    from mosaic.parametrization import TriangularMesh
+
+    vs, fs = _sphere()
+    n = len(vs)
+    vs = np.vstack([vs, [[30, 0, 0], [31, 0, 0], [30, 1, 0]]])
+    fs = np.vstack([fs, [[n, n + 1, n + 2], [n, n + 2, n + 1]]])
+    model = TriangularMesh(to_open3d(vs, fs))
+    assert len(model.triangles) == len(fs) - 2
+    assert len(model.vertices) == n

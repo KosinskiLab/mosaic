@@ -22,3 +22,10 @@ def test_rejects_mesh_with_non_manifold_vertex():
     )
     with pytest.raises(ValueError):
         remesh(to_open3d(vs, fs))
+
+
+def test_rejects_two_faces_over_one_triangle():
+    vs = np.array([[0, 0, 0], [5, 0, 0], [0, 5, 0]], dtype=float)
+    fs = np.array([[0, 1, 2], [0, 2, 1]])
+    with pytest.raises(ValueError):
+        remesh(to_open3d(vs, fs), target_edge_length=4.9, n_iter=3)
