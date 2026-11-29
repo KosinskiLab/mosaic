@@ -147,3 +147,30 @@ def test_connect_hides_the_brush_ring_until_a_brush_tool():
     assert not ring.GetVisibility()
     mode.set_tool("erase")
     assert ring.GetVisibility()
+
+
+def test_right_click_in_the_view_tool_deselects():
+    deselect = MagicMock()
+    viewport = MagicMock()
+    viewport.vtk_widget.devicePixelRatio.return_value = 1
+    viewport.vtk_widget.height.return_value = 200
+    viewport.vtk_widget.mapFromGlobal.return_value.x.return_value = 0
+    viewport.vtk_widget.mapFromGlobal.return_value.y.return_value = 0
+    models = MagicMock()
+    models.container.data = []
+    mode = SculptMode(viewport, models, None, MagicMock(), deselect=deselect)
+    mode.activate()
+
+    window = vtk.vtkRenderWindow()
+    window.AddRenderer(vtk.vtkRenderer())
+    interactor = vtk.vtkGenericRenderWindowInteractor()
+    interactor.SetRenderWindow(window)
+    interactor.EnableRenderOff()
+    interactor.SetInteractorStyle(mode.camera_style)
+    for drag in (40, 0):
+        interactor.SetEventInformation(100, 100, 0, 0)
+        interactor.InvokeEvent("RightButtonPressEvent")
+        interactor.SetEventInformation(100 + drag, 100, 0, 0)
+        interactor.InvokeEvent("MouseMoveEvent")
+        interactor.InvokeEvent("RightButtonReleaseEvent")
+        assert deselect.call_count == (drag == 0)

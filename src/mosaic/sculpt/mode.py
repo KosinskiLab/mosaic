@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from ..widgets.sculpt_palette_hud import SculptPaletteHUD
     from .controller import SculptController
 
-__all__ = ["SculptInteractorStyle", "SculptMode", "sync_palette"]
+__all__ = ["SculptInteractorStyle", "SculptMode", "SculptViewStyle", "sync_palette"]
 
 
 def sync_palette(hud: "SculptPaletteHUD", controller: "SculptController") -> None:
@@ -100,7 +100,7 @@ class SculptMode:
             )
             # Cached so View tool can hand off to it (and back) without
             # re-creating either interactor each time.
-            self.camera_style = vtk.vtkInteractorStyleTrackballCamera()
+            self.camera_style = SculptViewStyle(deselect=self._deselect)
             interactor.SetInteractorStyle(self.style)
 
         default = _first_triangular_mesh(self._models_pane)
@@ -259,6 +259,41 @@ class SculptMode:
         self._models_listener = None
 
 
+def _is_click(press: tuple[int, int], release: tuple[int, int]) -> bool:
+    return math.hypot(release[0] - press[0], release[1] - press[1]) < 4
+
+
+class SculptViewStyle(vtk.vtkInteractorStyleTrackballCamera):
+    """Camera style of the View tool that deselects on a right click.
+
+    Parameters
+    ----------
+    deselect : callable, optional
+        Clears the selection after a right click without drag.
+    """
+
+    def __init__(self, deselect: Callable[[], object] | None = None):
+        super().__init__()
+        self.deselect = deselect
+        self._right_press: tuple[int, int] | None = None
+        self.AddObserver("RightButtonPressEvent", self._on_right_button_down)
+        self.AddObserver("RightButtonReleaseEvent", self._on_right_button_up)
+
+    def _on_right_button_down(self, obj: vtk.vtkInteractorStyle, event: str):
+        self._right_press = self.GetInteractor().GetEventPosition()
+        self.OnRightButtonDown()
+        return None
+
+    def _on_right_button_up(self, obj: vtk.vtkInteractorStyle, event: str):
+        self.OnRightButtonUp()
+        press, self._right_press = self._right_press, None
+        if press is None or self.deselect is None:
+            return None
+        if _is_click(press, self.GetInteractor().GetEventPosition()):
+            self.deselect()
+        return None
+
+
 class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
     """VTK interactor style for sculpt mode."""
 
@@ -308,7 +343,7 @@ class SculptInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         if press is None:
             return None
         x, y = self._event_position()
-        if math.hypot(x - press[0], y - press[1]) >= 4:
+        if not _is_click(press, (x, y)):
             return None
         if not self.controller.clear_connect_picks() and self.deselect is not None:
             self.deselect()
