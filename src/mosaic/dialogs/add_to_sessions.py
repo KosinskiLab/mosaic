@@ -10,7 +10,6 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
 import os
-import re
 from collections.abc import Callable
 from typing import NamedTuple
 
@@ -19,7 +18,6 @@ from qtpy.QtGui import QColor, QMouseEvent, QPaintEvent
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -34,7 +32,7 @@ from qtpy.QtWidgets import (
 from .. import parallel
 from ..commands.session import Session
 from ..formats.session import session_save_path
-from ..formats.tomogram_matching import detect_key, match_tomograms, scan_files
+from ..formats.tomogram_matching import scan_files
 from ..geometry import Geometry
 from ..pipeline._utils import natural_sort_key, strip_extension
 from ..settings import Settings
@@ -42,7 +40,7 @@ from ..stylesheets import Colors
 from ..widgets.dock import CheckableMenu, style_popup
 from ..widgets.segmented_control import SegmentedControl
 from ..widgets.settings import create_setting_widget, get_widget_value
-from .link_tomograms import LinkTomogramsDialog, _field_label
+from .session_match import _field_label, _SessionMatchDialog
 
 __all__ = ["AddToSessionsDialog"]
 
@@ -364,7 +362,7 @@ class _FilesButton(QPushButton):
         return None
 
 
-class AddToSessionsDialog(LinkTomogramsDialog):
+class AddToSessionsDialog(_SessionMatchDialog):
     """Choose the files to import into each of several session files.
 
     Parameters
@@ -374,6 +372,8 @@ class AddToSessionsDialog(LinkTomogramsDialog):
     parent : QWidget, optional
         Parent widget.
     """
+
+    _several = True
 
     def __init__(self, session_paths: list[str], parent: QWidget | None = None):
         self._candidates, self._chosen, self._added = {}, {}, {}
@@ -400,7 +400,7 @@ class AddToSessionsDialog(LinkTomogramsDialog):
 
     def accept(self) -> None:
         Settings.ui.last_add_folder = self._folder()
-        QDialog.accept(self)
+        super().accept()
         return None
 
     def _initial_folder(self) -> str | None:
@@ -488,48 +488,17 @@ class AddToSessionsDialog(LinkTomogramsDialog):
         self.footer.accept_button.setEnabled(valid and self._key_valid)
         return None
 
-    def _rescan(self) -> None:
-        scan = (self._folder(), self.subfolders.isChecked())
-        if scan == self._scanned:
-            return None
-        self._scanned = scan
-        self._order = None
-        folder, recursive = scan
-        self._tomograms = scan_files(folder, recursive) if folder else []
+    def _scan(self, folder: str, recursive: bool) -> list[str]:
         self._chosen, self._added = {}, {}
-        if self.key_input.isModified():
-            return self._rematch()
-        return self._detect()
-
-    def _detect(self) -> None:
-        found = detect_key(
-            self._sessions,
-            self._tomograms,
-            self._root(),
-            case_sensitive=self.case_sensitive.isChecked(),
-            several=True,
-        )
-        self.key_input.blockSignals(True)
-        self.key_input.setText(found or "")
-        self.key_input.blockSignals(False)
-        return self._rematch()
+        return scan_files(folder, recursive) if folder else []
 
     def _rematch(self) -> None:
-        try:
-            matches = match_tomograms(
-                self._sessions,
-                self._tomograms,
-                root=self._root(),
-                key=self.key_input.text(),
-                case_sensitive=self.case_sensitive.isChecked(),
-            )
-        except re.error as e:
-            self._key_valid = False
-            self._set_caption(f"Invalid pattern: {e}", Colors.ERROR)
-            return self._check_accept()
-
-        self._key_valid = True
+        matches = self._match()
+        self._key_valid = matches is not None
         self._check_accept()
+        if matches is None:
+            return None
+
         self._candidates = {
             m.session: list(m.candidates)
             + [p for p in self._added.get(m.session, []) if p not in m.candidates]
