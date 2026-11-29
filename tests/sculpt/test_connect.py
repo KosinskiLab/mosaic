@@ -78,6 +78,15 @@ def test_existing_degenerate_and_third_face_are_refused():
     assert connect_triangle(vertices, faces, [0, 4, 5]) is None
 
 
+def test_edge_with_two_faces_is_refused_without_contradiction():
+    vertices = np.array(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]], dtype=float
+    )
+    faces = np.array([[0, 1, 2], [0, 1, 3]])
+    assert connect_triangle(vertices, faces, [1, 0, 4]) is None
+    assert connect_triangle(vertices, faces, [2, 3, 4]) is not None
+
+
 def test_contradicting_windings_are_refused():
     vertices = np.array(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [2, 2, 0]], dtype=float
@@ -93,6 +102,9 @@ def test_preview_shows_and_hides():
     preview.show(vertices, boundary_edges(faces), [0, 1], np.array([0, 1, 3]), True)
     actors = list(renderer.GetActors())
     assert actors and not any(a.GetPickable() for a in actors)
-    preview.show(vertices, boundary_edges(faces), [], None, False)
+    preview.show(vertices, np.zeros((0, 2), int), [], np.array([0, 1, 3]), False)
+    actors = list(renderer.GetActors())
+    assert len(actors) == 1
+    assert actors[0].GetProperty().GetColor() == (1, 0, 0)
     preview.hide()
     assert renderer.GetActors().GetNumberOfItems() == 0
