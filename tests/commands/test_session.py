@@ -6,6 +6,8 @@ Copyright (c) 2026 European Molecular Biology Laboratory
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 """
 
+import os
+
 import numpy as np
 import pytest
 
@@ -586,3 +588,22 @@ class TestResolveRange:
         session = make_session(n=3)
         result = session.resolve("#0-99")
         assert len(result) == 3
+
+
+def test_open_records_the_source_file(tmp_path):
+    path = tmp_path / "points.xyz"
+    np.savetxt(path, np.random.default_rng(0).random((20, 3)), delimiter=",")
+    session = Session(quiet=True)
+    session.open(str(path))
+    assert [g._meta["source"] for g in session.resolve("*")] == [os.path.realpath(path)]
+
+
+def test_source_survives_a_session_round_trip(tmp_path):
+    path = tmp_path / "points.xyz"
+    np.savetxt(path, np.random.default_rng(0).random((20, 3)), delimiter=",")
+    session = Session(quiet=True)
+    session.open(str(path))
+    written = session.save_session(str(tmp_path / "s.mosaic"))
+    loaded = Session(quiet=True)
+    loaded.load_session(written)
+    assert [g._meta["source"] for g in loaded.resolve("*")] == [os.path.realpath(path)]

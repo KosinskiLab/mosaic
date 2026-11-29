@@ -238,16 +238,21 @@ class Session:
         from ..formats.reader import is_volume_file
 
         if segmentation and is_volume_file(filepath):
-            return self._open_segmentation(filepath, sampling_rate, persist)
+            indices = self._open_segmentation(filepath, sampling_rate, persist)
+        else:
+            indices = self._open_generic(
+                filepath,
+                offset=offset,
+                scale=scale,
+                sampling_rate=sampling_rate,
+                persist=persist,
+                **kwargs,
+            )
 
-        return self._open_generic(
-            filepath,
-            offset=offset,
-            scale=scale,
-            sampling_rate=sampling_rate,
-            persist=persist,
-            **kwargs,
-        )
+        source = os.path.realpath(filepath)
+        for geom in self._last_results:
+            geom._meta["source"] = source
+        return indices
 
     def _open_segmentation(
         self,
