@@ -11,6 +11,7 @@ Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum, auto
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -22,12 +23,18 @@ from mosaic.meshing.utils import _edge_lengths, remove_faces
 from ..stylesheets import Colors
 from .adapter import (
     PolyDataPointWriter,
+    push_face_edit_undo,
     push_topology_undo,
     read_geometry_arrays,
     swap_geometry_topology,
     sync_model_vertices,
 )
-from .connect import ConnectPreview
+from .connect import (
+    ConnectPreview,
+    add_connection,
+    next_strip_edge,
+    remove_connection,
+)
 from .erase import ErasePreview, faces_under_brush
 from .overlay import SculptOverlay
 from .session import (
@@ -135,6 +142,8 @@ class SculptController:
         self._overlay: SculptOverlay | None = None
         self._render_callback = None
         self._topology_callback = None
+        self._status_callback = None
+        self._connect_hinted = False
 
         # Resolves a geometry uuid to the object currently holding it, mirroring
         # ``container.get(uuid)``. Undo/redo closures resolve their target this
@@ -208,6 +217,7 @@ class SculptController:
         mesh_actor: vtk.vtkActor | None = None,
         render_callback: Callable[[], object] | None = None,
         topology_callback: Callable[[], object] | None = None,
+        status_callback: Callable[[str], object] | None = None,
     ) -> None:
         if self._overlay is not None and self._renderer is not None:
             self._overlay.detach(self._renderer)
@@ -216,6 +226,8 @@ class SculptController:
         self._mesh_actor = mesh_actor
         self._render_callback = render_callback
         self._topology_callback = topology_callback
+        self._status_callback = status_callback
+        self._connect_hinted = False
         self._picker = vtk.vtkCellPicker()
         self._picker.SetTolerance(0.001)
         self._overlay = SculptOverlay()
@@ -289,6 +301,7 @@ class SculptController:
             return None
 
         self.session.set_tool(tool)
+        self._redraw_connect()
         return None
 
     def set_radius(self, value: float) -> None:
@@ -536,12 +549,24 @@ class SculptController:
         if len(picks) == 2:
             edges = np.vstack([edges, [picks]])
             if snapped >= 0:
-                ghost = index.triangle(target.vs, [*picks, snapped])
+                ghost = index.plan(target.vs, [*picks, snapped]).row
                 valid = ghost is not None
                 if not valid:
                     ghost = np.array([*picks, snapped])
-        points = [*picks, snapped] if snapped >= 0 else picks
-        self._connect_preview.show(target.vs, edges, points, ghost, valid)
+        self._connect_preview.show(target.vs, edges, picks, ghost, valid, snapped)
+        return None
+
+    def _redraw_connect(self) -> None:
+        """Draw the boundary again when Connect is active, as no hover will."""
+        if self.session is None or self.session.tool != "connect":
+            return None
+        self._connect_shown = None
+        self._show_connect(None)
+        return None
+
+    def _say(self, message: str) -> None:
+        if self._status_callback is not None:
+            self._status_callback(message)
         return None
 
     def _click_connect(self, hit: MeshHit) -> None:
@@ -551,6 +576,9 @@ class SculptController:
         if snapped < 0 or (picks and picks[-1] == snapped):
             return None
         if len(picks) < 2:
+            if not picks and not self._connect_hinted:
+                self._connect_hinted = True
+                self._say("Esc or a right click starts a new strip")
             self._connect_picks = [*picks, snapped]
         elif not self._commit_connect([*picks, snapped]):
             return None
@@ -564,18 +592,29 @@ class SculptController:
         if geometry is None or session is None:
             return False
         target = session.target
-        row = target.connect_index.triangle(target.vs, picks)
-        if row is None:
+        plan = target.connect_index.plan(target.vs, picks)
+        if plan.row is None:
+            self._say(plan.reason)
             return False
 
-        before = (target.vs.copy(), target.fs.copy())
-        swap_geometry_topology(geometry, target.vs, np.vstack([target.fs, row]))
+        row, flipped = plan.row, target.fs[plan.flip]
+        swap_geometry_topology(
+            geometry, target.vs, add_connection(target.fs, row, flipped)
+        )
         self.adopt_topology(geometry)
-        after = (target.vs.copy(), target.fs.copy())
-        self._push_topology_undo("Sculpt: connect", geometry, before, after)
+        push_face_edit_undo(
+            "Sculpt: connect",
+            getattr(geometry, "uuid", None),
+            partial(remove_connection, row=row, flipped=flipped),
+            partial(add_connection, row=row, flipped=flipped),
+            self._resolve_live,
+            self._on_topology_swap(),
+        )
+        if len(flipped):
+            self._say("Turned the smaller piece over so the windings agree")
         if self._topology_callback is not None:
             self._topology_callback()
-        self._connect_picks = picks[-2:]
+        self._connect_picks = next_strip_edge(target.connect_index, picks)
         return True
 
     def _clear_connect(self) -> bool:
@@ -597,6 +636,7 @@ class SculptController:
         """
         had_picks = self._clear_connect()
         if had_picks:
+            self._redraw_connect()
             self._request_render()
         return had_picks
 
@@ -847,6 +887,18 @@ class SculptController:
         before: tuple[np.ndarray, np.ndarray],
         after: tuple[np.ndarray, np.ndarray],
     ) -> None:
+        push_topology_undo(
+            label,
+            getattr(geometry, "uuid", None),
+            before,
+            after,
+            self._resolve_live,
+            self._on_topology_swap(),
+        )
+        return None
+
+    def _on_topology_swap(self) -> Callable[["Geometry"], None]:
+        """Return what undo and redo call after swapping a geometry's mesh."""
         # Capture the render trigger now; see _push_stroke_undo for why the
         # controller's live callback is unreliable once sculpt mode is gone.
         render = self._topology_callback or self._render_callback
@@ -854,19 +906,13 @@ class SculptController:
         def on_swap(swapped: "Geometry") -> None:
             self.adopt_topology(swapped)
             self._tint_active = False
+            if self._geometry is swapped:
+                self._redraw_connect()
             if render is not None:
                 render()
             return None
 
-        push_topology_undo(
-            label,
-            getattr(geometry, "uuid", None),
-            before,
-            after,
-            self._resolve_live,
-            on_swap,
-        )
-        return None
+        return on_swap
 
     def adopt_topology(self, geometry: "Geometry") -> None:
         """Take a new mesh of the sculpted geometry into the session.

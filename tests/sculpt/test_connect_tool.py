@@ -10,7 +10,7 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QMainWindow, QWidget
 
 from mosaic.geometry import Geometry
-from mosaic.meshing.utils import to_open3d
+from mosaic.meshing.utils import _orientation_conflicts, to_open3d
 from mosaic.parametrization import TriangularMesh
 from mosaic.sculpt.connect import boundary_edges
 from mosaic.sculpt.controller import EventKind, MeshHit, SculptController
@@ -19,7 +19,7 @@ from mosaic.sculpt.shortcuts import SculptShortcutFilter
 from mosaic.sculpt.tools import patch_touched_loops
 from mosaic.undo import STACK
 
-from .test_connect import grid, two_patches
+from .test_connect import grid, opposite_pieces, two_patches
 
 
 @pytest.fixture(autouse=True)
@@ -34,14 +34,14 @@ def _geometry(vertices, faces):
     return Geometry(points=model.vertices, model=model)
 
 
-def _connect(vertices=None, faces=None):
+def _connect(vertices=None, faces=None, status=None):
     if vertices is None:
         vertices, faces = two_patches()
     geometry = _geometry(vertices, faces)
     renderer = vtk.vtkRenderer()
     controller = SculptController()
     controller.attach_geometry(geometry)
-    controller.bind_renderer(renderer)
+    controller.bind_renderer(renderer, status_callback=status)
     controller.bind_mesh_actor(vtk.vtkActor())
     base = renderer.GetActors().GetNumberOfItems()
     controller.set_tool("connect")
@@ -234,3 +234,124 @@ def test_click_on_another_mesh_hints_and_keeps_the_binding():
     assert controller._geometry is geometry
     assert controller.connect_picks == (6, 9)
     assert np.array_equal(_faces(controller), faces)
+
+
+def _line_actors(renderer):
+    return [
+        a
+        for a in renderer.GetActors()
+        if a.GetMapper().GetInput().GetNumberOfLines() > 0
+    ]
+
+
+def test_strip_pivots_when_the_last_edge_is_closed():
+    v1, f1 = grid(4)
+    v2, f2 = grid(4, x0=5.0)
+    controller, geometry, _, _ = _connect(
+        np.vstack([v1, v2]), np.vstack([f1, f2 + len(v1)])
+    )
+    count = len(geometry.model.triangles)
+    _click(controller, 12, 16, 13, 14, 17)
+    faces = geometry.model.triangles
+    assert len(faces) == count + 3
+    assert set(faces[-1].tolist()) == {16, 14, 17}
+
+
+def test_bridging_opposite_pieces_flips_one_in_the_same_undo_step():
+    vertices, faces, _, _ = opposite_pieces(4)
+    faces = faces[np.arange(len(faces)) != 8]
+    status = Mock()
+    controller, geometry, _, _ = _connect(vertices, faces, status=status)
+    original = _faces(controller)
+    _click(controller, 6, 9, 7)
+    first = _faces(controller)
+    status.reset_mock()
+    _click(controller, 10)
+    joined = _faces(controller)
+    assert len(joined) == len(first) + 1
+    assert _orientation_conflicts(joined) == 0
+    assert status.call_count == 1
+    assert np.array_equal(geometry.model.triangles, joined)
+    STACK.undo()
+    assert np.array_equal(_faces(controller), first)
+    STACK.redo()
+    assert np.array_equal(_faces(controller), joined)
+    STACK.undo()
+    STACK.undo()
+    assert np.array_equal(_faces(controller), original)
+
+
+def _arrays(value, seen):
+    if id(value) in seen:
+        return []
+    seen.add(id(value))
+    if isinstance(value, np.ndarray):
+        return [value]
+    found = []
+    for cell in getattr(value, "__closure__", None) or ():
+        found += _arrays(cell.cell_contents, seen)
+    for item in (*getattr(value, "args", ()), *getattr(value, "keywords", {}).values()):
+        found += _arrays(item, seen)
+    if isinstance(value, (tuple, list)):
+        for item in value:
+            found += _arrays(item, seen)
+    return found
+
+
+def test_undo_entries_hold_only_the_added_triangles():
+    controller, _, _, _ = _connect()
+    _click(controller, 6, 9, 7, 10, 8)
+    entries = list(STACK._undo)
+    assert len(entries) == 3
+    for entry in entries:
+        arrays = _arrays(entry.undo, set()) + _arrays(entry.redo, set())
+        assert arrays and max(a.size for a in arrays) <= 3
+
+
+def test_undo_and_redo_of_a_strip_restore_each_face_set():
+    controller, _, _, _ = _connect()
+    steps = [_faces(controller)]
+    for vertex in (6, 9, 7, 10, 8):
+        _click(controller, vertex)
+        if len(_faces(controller)) > len(steps[-1]):
+            steps.append(_faces(controller))
+    assert len(steps) == 4
+    for expected in steps[-2::-1]:
+        STACK.undo()
+        assert np.array_equal(_faces(controller), expected)
+    for expected in steps[1:]:
+        STACK.redo()
+        assert np.array_equal(_faces(controller), expected)
+
+
+def test_boundary_stays_drawn_after_clearing_or_undoing():
+    controller, _, renderer, _ = _connect()
+    assert _line_actors(renderer)
+    _click(controller, 6, 9)
+    controller.clear_connect_picks()
+    assert _line_actors(renderer)
+    _click(controller, 6, 9, 7)
+    STACK.undo()
+    assert _line_actors(renderer)
+    STACK.redo()
+    assert _line_actors(renderer)
+
+
+def test_first_pick_hints_once():
+    status = Mock()
+    controller, _, _, _ = _connect(status=status)
+    _click(controller, 6)
+    controller.clear_connect_picks()
+    _click(controller, 9, 10)
+    assert status.call_count == 1
+
+
+def test_refused_click_reports_why():
+    status = Mock()
+    controller, _, _, _ = _connect(status=status)
+    _click(controller, 6, 9, 7)
+    status.reset_mock()
+    faces = _faces(controller)
+    _click(controller, 6)
+    assert np.array_equal(_faces(controller), faces)
+    assert status.call_count == 1

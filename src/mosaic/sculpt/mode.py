@@ -78,6 +78,7 @@ class SculptMode:
             mesh_actor=None,
             render_callback=self._viewport.render_vtk,
             topology_callback=self._viewport.render,
+            status_callback=self._status,
         )
         # Undo/redo resolves its target by uuid against the live container, so a
         # sculpt undo lands on the mesh currently shown (e.g. a copy restored by
