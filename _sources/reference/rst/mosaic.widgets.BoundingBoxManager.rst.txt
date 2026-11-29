@@ -1,0 +1,41 @@
+﻿BoundingBoxManager
+==================
+
+.. currentmodule:: mosaic.widgets
+
+.. autoclass:: BoundingBoxManager
+   :members:
+   :show-inheritance:
+
+   
+   
+   
+
+   
+   
+
+   .. rubric:: Methods
+
+   .. autosummary::
+      
+         
+         
+            BoundingBoxManager.clear_object_boxes
+         
+         
+            BoundingBoxManager.reset
+         
+         
+            BoundingBoxManager.show_all_object_boxes
+         
+         
+            BoundingBoxManager.show_dataset_bounds
+         
+         
+            BoundingBoxManager.show_selected_boxes
+         
+         
+            BoundingBoxManager.show_session_bounds
+         
+   
+   

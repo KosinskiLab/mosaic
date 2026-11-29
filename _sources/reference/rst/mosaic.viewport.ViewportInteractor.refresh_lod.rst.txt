@@ -1,0 +1,6 @@
+﻿ViewportInteractor.refresh\_lod
+==============================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.refresh_lod

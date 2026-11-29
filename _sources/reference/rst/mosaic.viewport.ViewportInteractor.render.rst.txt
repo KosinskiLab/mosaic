@@ -1,0 +1,6 @@
+﻿ViewportInteractor.render
+=========================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.render

@@ -1,0 +1,6 @@
+﻿ViewportInteractor.swap\_target
+==============================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.swap_target

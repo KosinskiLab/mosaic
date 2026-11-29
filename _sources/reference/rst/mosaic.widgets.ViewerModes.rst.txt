@@ -1,0 +1,43 @@
+﻿ViewerModes
+===========
+
+.. currentmodule:: mosaic.widgets
+
+.. autoclass:: ViewerModes
+   :members:
+   :show-inheritance:
+
+   
+   
+
+   .. rubric:: Attributes
+
+   .. autosummary::
+      
+         
+            ViewerModes.VIEWING
+         
+         
+            ViewerModes.SELECTION
+         
+         
+            ViewerModes.DRAWING
+         
+         
+            ViewerModes.PICKING
+         
+         
+            ViewerModes.CURVE
+         
+         
+            ViewerModes.SCULPT
+         
+         
+            ViewerModes.CLIP
+         
+   
+   
+
+   
+   
+   

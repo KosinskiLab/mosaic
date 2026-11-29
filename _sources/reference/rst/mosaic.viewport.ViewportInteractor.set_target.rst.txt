@@ -1,0 +1,6 @@
+﻿ViewportInteractor.set\_target
+=============================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.set_target

@@ -1,0 +1,6 @@
+﻿ViewportInteractor.set\_coloring\_mode
+====================================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.set_coloring_mode

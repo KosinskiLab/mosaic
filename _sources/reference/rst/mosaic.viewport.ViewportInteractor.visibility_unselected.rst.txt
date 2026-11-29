@@ -1,0 +1,6 @@
+﻿ViewportInteractor.visibility\_unselected
+========================================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.visibility_unselected

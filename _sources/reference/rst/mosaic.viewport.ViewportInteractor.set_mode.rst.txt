@@ -1,0 +1,6 @@
+﻿ViewportInteractor.set\_mode
+===========================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.set_mode

@@ -1,0 +1,53 @@
+﻿StatusIndicator
+===============
+
+.. currentmodule:: mosaic.widgets
+
+.. autoclass:: StatusIndicator
+   :members:
+   :show-inheritance:
+
+   
+   
+   
+
+   
+   
+
+   .. rubric:: Methods
+
+   .. autosummary::
+      
+         
+         
+            StatusIndicator.clear_persistent_task
+         
+         
+            StatusIndicator.connect_signals
+         
+         
+            StatusIndicator.hide
+         
+         
+            StatusIndicator.hide_progress
+         
+         
+            StatusIndicator.instance
+         
+         
+            StatusIndicator.show
+         
+         
+            StatusIndicator.show_progress
+         
+         
+            StatusIndicator.show_task
+         
+         
+            StatusIndicator.update_progress
+         
+         
+            StatusIndicator.update_status
+         
+   
+   

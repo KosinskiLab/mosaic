@@ -1,0 +1,6 @@
+﻿ViewportInteractor.highlight\_clusters\_from\_selected\_points
+==========================================================================
+
+.. currentmodule:: mosaic.viewport
+
+.. automethod:: ViewportInteractor.highlight_clusters_from_selected_points
