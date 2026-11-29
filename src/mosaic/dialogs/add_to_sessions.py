@@ -1,9 +1,6 @@
 """
 Pick files to import into each of several sessions and import them.
 
-The dialog matches files to sessions by a key, and the helpers import a plan
-into session files on disk without opening them in the application.
-
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>

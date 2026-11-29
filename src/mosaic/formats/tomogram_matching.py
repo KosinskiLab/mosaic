@@ -1,9 +1,6 @@
 """
 Match session names to tomogram files in a folder.
 
-A key regular expression is searched in both names and equal keys are paired.
-Detection proposes the key that pairs the most sessions.
-
 Copyright (c) 2024-2026 European Molecular Biology Laboratory
 
 Author: Valentin Maurer <valentin.maurer@embl-hamburg.de>
